@@ -207,3 +207,15 @@ def test_executive_collection_chantiers_import():
     detected = detect_columns(sample())
     assert detected["counterparty"] == "Nom de la contrepartie"
     assert detected["amount"] == "Montant total (TTC)"
+
+
+def test_lockout_and_session_timeout():
+    from auth import is_locked, register_attempt, session_expired
+    state = {"failures": 0, "locked_until": 0}
+    for i in range(5):
+        state = register_attempt(state, success=False, now=1000 + i)
+    assert is_locked(state, now=1100)
+    assert not is_locked(state, now=2000)
+    assert register_attempt(state, success=True, now=2000)["failures"] == 0
+    assert session_expired(last_activity=0, now=1801)
+    assert not session_expired(last_activity=0, now=600)

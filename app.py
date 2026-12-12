@@ -4,12 +4,13 @@ Importez un export bancaire Excel ou CSV, ou lancez la démonstration
 avec des données entièrement fictives.
 """
 import io
+import time
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from auth import authenticate, can, load_users
+from auth import authenticate, can, is_locked, load_users, register_attempt, session_expired
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   all_reminders, chantier_analysis, collection_plan, detect_columns,
                   executive_summary, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
@@ -20,6 +21,10 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
 st.title("💰 Dashboard de trésorerie PME")
+st.caption(
+    "Confidentialité : les fichiers importés sont traités dans votre session uniquement, "
+    "jamais stockés ni transmis à un tiers. Données de démonstration 100 % fictives. "
+)
 st.caption(
     "Analysez vos flux bancaires : encaissements, décaissements, solde, "
     "catégories de charges et principales contreparties. "
@@ -88,16 +93,32 @@ with st.sidebar:
         username = st.text_input("Identifiant")
         password = st.text_input("Mot de passe", type="password")
         if st.button("Se connecter", use_container_width=True):
-            role = authenticate(users, username, password)
-            if role:
-                st.session_state["role"] = role
-                st.session_state["username"] = username.strip().lower()
-                st.rerun()
+            attempt_state = st.session_state.get("attempts", {"failures": 0, "locked_until": 0})
+            if is_locked(attempt_state, time.time()):
+                st.error("Trop de tentatives : connexion verrouillée 5 minutes.")
             else:
-                st.error("Identifiants incorrects.")
+                role = authenticate(users, username, password)
+                st.session_state["attempts"] = register_attempt(attempt_state, bool(role), time.time())
+                st.session_state.setdefault("audit", []).append(
+                    {"heure": time.strftime("%H:%M:%S"), "utilisateur": username.strip().lower(),
+                     "evenement": "connexion réussie" if role else "échec de connexion"})
+                if role:
+                    st.session_state["role"] = role
+                    st.session_state["username"] = username.strip().lower()
+                    st.session_state["last_activity"] = time.time()
+                    st.rerun()
+                else:
+                    st.error("Identifiants incorrects.")
         st.caption("Démonstration : admin / admin-demo, user / user-demo, viewer / viewer-demo. "
                    "En production, les comptes se définissent dans les secrets, jamais dans le code.")
 role = st.session_state.get("role")
+if role and session_expired(st.session_state.get("last_activity", 0), time.time()):
+    st.session_state.pop("role", None)
+    st.session_state.pop("username", None)
+    role = None
+    st.warning("Session expirée après 30 minutes d'inactivité, reconnectez-vous.")
+elif role:
+    st.session_state["last_activity"] = time.time()
 if not role:
     st.info("🔐 Connectez-vous pour accéder au tableau de bord. Les droits dépendent du rôle : "
             "viewer (consultation), user (+ impayés et relances), admin (+ fiches salariés).")
@@ -383,6 +404,12 @@ if tab_sal is not None:
                 st.success("Aucune alerte : pas de fin de contrat proche ni de période d'essai en cours.")
             else:
                 show(alerts)
+            st.subheader("Journal d'audit de la session")
+            audit = st.session_state.get("audit", [])
+            if audit:
+                show(pd.DataFrame(audit))
+            else:
+                st.caption("Aucun événement enregistré dans cette session.")
             st.subheader("Effectif (données sensibles masquées)")
             display = employees.copy()
             display["nir"] = display["nir"].astype(str).str.replace(r"^(\d{5})\d+(\d{2})$", r"\1*****\2", regex=True)
@@ -406,6 +433,9 @@ if tab_ch is not None:
 
 with tab_data:
     show(filtered.sort_values("date", ascending=False))
-    buffer = io.BytesIO()
-    filtered.to_excel(buffer, index=False)
-    st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")
+    if can(role, "impayes"):
+        buffer = io.BytesIO()
+        filtered.to_excel(buffer, index=False)
+        st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")
+    else:
+        st.caption("Export réservé aux rôles user et admin.")

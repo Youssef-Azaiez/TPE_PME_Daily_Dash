@@ -60,3 +60,27 @@ def authenticate(users: dict, username: str, password: str) -> str | None:
 
 def can(role: str | None, permission: str) -> bool:
     return permission in ROLES.get(role or "", set())
+
+
+# --- Protection contre les tentatives répétées et expiration de session ---
+
+MAX_ATTEMPTS = 5
+LOCKOUT_SECONDS = 300
+SESSION_TIMEOUT_SECONDS = 1800
+
+
+def register_attempt(state: dict, success: bool, now: float) -> dict:
+    """Met à jour le compteur d'échecs. `state` : {failures, locked_until}."""
+    if success:
+        return {"failures": 0, "locked_until": 0}
+    failures = state.get("failures", 0) + 1
+    locked_until = now + LOCKOUT_SECONDS if failures >= MAX_ATTEMPTS else state.get("locked_until", 0)
+    return {"failures": failures, "locked_until": locked_until}
+
+
+def is_locked(state: dict, now: float) -> bool:
+    return now < state.get("locked_until", 0)
+
+
+def session_expired(last_activity: float, now: float) -> bool:
+    return now - last_activity > SESSION_TIMEOUT_SECONDS
