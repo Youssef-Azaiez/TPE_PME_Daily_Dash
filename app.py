@@ -17,13 +17,48 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
-st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide")
+st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
 st.title("💰 Dashboard de trésorerie PME")
 st.caption(
     "Analysez vos flux bancaires : encaissements, décaissements, solde, "
     "catégories de charges et principales contreparties. "
     "Vos données restent dans votre session, rien n'est envoyé à un serveur tiers."
 )
+
+LABELS = {
+    "month": "Mois", "encaissements": "Encaissements (€)", "decaissements": "Décaissements (€)",
+    "net": "Flux net (€)", "solde_cumule": "Solde cumulé (€)", "category": "Catégorie",
+    "total": "Total (€)", "operations": "Opérations", "counterparty": "Contrepartie",
+    "amount": "Montant (€)", "date": "Date", "account": "Compte",
+    "horizon_jours": "Horizon (jours)", "flux_net_mensuel_moyen": "Flux net mensuel moyen (€)",
+    "encaissements_attendus": "Encaissements attendus (€)", "solde_projete": "Solde projeté (€)",
+    "semaine": "Semaine", "debut": "Début de semaine", "encaissements_moyens": "Encaissements moyens (€)",
+    "decaissements_moyens": "Décaissements moyens (€)", "factures_a_echoir": "Factures à échoir (€)",
+    "flux_net": "Flux net (€)", "paie_programmee": "Paie programmée (€)",
+    "months": "Mois de présence", "monthly_avg": "Moyenne mensuelle (€)",
+    "last_amount": "Dernier mois (€)", "variation_pct": "Écart vs moyenne (%)",
+    "client": "Client", "invoice": "Facture", "due_date": "Échéance", "status": "Statut",
+    "days_late": "Jours de retard", "factures": "Factures", "rapprochee": "Rapprochée",
+    "date_encaissement": "Date d'encaissement", "salarie": "Salarié", "niveau": "Niveau",
+    "anomalie": "Anomalie", "alerte": "Alerte", "echeance": "Échéance",
+    "nom": "Nom", "prenom": "Prénom", "poste": "Poste", "contrat": "Contrat",
+    "date_entree": "Date d'entrée", "date_fin": "Date de fin",
+    "salaire_brut": "Salaire brut (€)", "salaire_net": "Salaire net (€)",
+    "nir": "NIR (masqué)", "iban": "IBAN (masqué)", "mediane_categorie": "Médiane catégorie (€)",
+}
+
+
+def show(frame):
+    """Affiche un tableau propre : en-têtes français, euros arrondis, dates lisibles."""
+    out = frame.copy().reset_index(drop=True)
+    for col in out.columns:
+        if pd.api.types.is_datetime64_any_dtype(out[col]):
+            out[col] = out[col].dt.strftime("%d/%m/%Y")
+        elif pd.api.types.is_float_dtype(out[col]):
+            out[col] = out[col].round(2)
+    out = out.rename(columns=LABELS)
+    st.dataframe(out, use_container_width=True, hide_index=True)
+
 
 rules = load_rules()
 
@@ -55,9 +90,26 @@ with st.sidebar:
                    "En production, les comptes se définissent dans les secrets, jamais dans le code.")
 role = st.session_state.get("role")
 if not role:
-    st.info("🔐 Connectez-vous dans la barre latérale pour accéder au tableau de bord. "
-            "Les droits dépendent du rôle : viewer (consultation), user (+ impayés et relances), "
-            "admin (+ fiches salariés).")
+    st.info("🔐 Connectez-vous pour accéder au tableau de bord. Les droits dépendent du rôle : "
+            "viewer (consultation), user (+ impayés et relances), admin (+ fiches salariés).")
+    col_login, col_demo = st.columns(2)
+    with col_login:
+        st.subheader("Connexion")
+        main_user = st.text_input("Identifiant", key="main_user")
+        main_pwd = st.text_input("Mot de passe", type="password", key="main_pwd")
+        if st.button("Se connecter", type="primary", use_container_width=True):
+            main_role = authenticate(users, main_user, main_pwd)
+            if main_role:
+                st.session_state["role"] = main_role
+                st.session_state["username"] = main_user.strip().lower()
+                st.rerun()
+            else:
+                st.error("Identifiants incorrects.")
+    with col_demo:
+        st.subheader("Comptes de démonstration")
+        st.markdown("- **admin** / admin-demo : accès complet, fiches salariés\n"
+                    "- **user** / user-demo : trésorerie, impayés, relances\n"
+                    "- **viewer** / viewer-demo : consultation seule")
     st.stop()
 
 with st.sidebar:
@@ -170,7 +222,7 @@ with tab_flux:
         tooltip=["month:T", alt.Tooltip("solde_cumule:Q", format=",.0f")],
     )
     st.altair_chart((bars + line).properties(height=380), use_container_width=True)
-    st.dataframe(monthly, use_container_width=True)
+    show(monthly)
 
 with tab_cat:
     cats = by_category(filtered)
@@ -181,15 +233,16 @@ with tab_cat:
         tooltip=["category:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"],
     )
     st.altair_chart(chart.properties(height=360), use_container_width=True)
-    st.dataframe(cats.drop(columns="abs_total"), use_container_width=True)
+    show(cats.drop(columns="abs_total")[["category", "total", "operations"]])
 
 with tab_top:
-    st.dataframe(top_counterparties(filtered).drop(columns="abs_total"), use_container_width=True)
+    show(top_counterparties(filtered).drop(columns="abs_total")[["counterparty", "total", "operations", "category"]])
 
-with tab_prev if tab_prev is not None else st.empty():
+if tab_prev is not None:
+  with tab_prev:
     st.subheader("Prévision de trésorerie")
     st.caption("Projection à partir du flux net moyen des 3 derniers mois, factures à échoir incluses.")
-    st.dataframe(forecast_with_schedule(filtered, invoices), use_container_width=True)
+    show(forecast_with_schedule(filtered, invoices))
     st.subheader("Prévision glissante sur 13 semaines et scénarios")
     st.caption("Le standard des outils de cash management : simulez un retard de paiement client "
                "ou une baisse d'activité et voyez l'effet immédiat sur le solde projeté.")
@@ -201,7 +254,7 @@ with tab_prev if tab_prev is not None else st.empty():
     if employees is not None:
         st.caption("Paie incluse : le coût employeur mensuel est programmé chaque semaine contenant le 28 du mois.")
     chart = alt.Chart(weekly).mark_area(opacity=0.25, color="#2563EB").encode(
-        x=alt.X("debut:T", title="Semaine"), y=alt.Y("solde_projete:Q", title="Solde projeté (€)"))
+        x=alt.X("debut:T", title="Semaine"), y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)))
     line = alt.Chart(weekly).mark_line(point=True, color="#2563EB").encode(
         x="debut:T", y="solde_projete:Q",
         tooltip=["semaine:Q", alt.Tooltip("flux_net:Q", format=",.0f"),
@@ -213,17 +266,18 @@ with tab_prev if tab_prev is not None else st.empty():
         st.error(f"⚠️ Tension de trésorerie : le solde projeté devient négatif en semaine {first_negative}.")
     else:
         st.success("Aucune tension de trésorerie détectée sur les 13 prochaines semaines dans ce scénario.")
-    st.dataframe(weekly, use_container_width=True)
+    show(weekly)
     st.subheader("Charges récurrentes")
     st.caption("Charges présentes sur au moins 3 mois, avec l'écart du dernier mois par rapport à la moyenne.")
     rec = recurring_charges(filtered)
-    st.dataframe(rec, use_container_width=True) if not rec.empty else st.info("Aucune charge récurrente détectée.")
+    show(rec) if not rec.empty else st.info("Aucune charge récurrente détectée.")
     st.subheader("Opérations inhabituelles")
     st.caption("Montants supérieurs à 3 fois la médiane de leur catégorie, à vérifier.")
     an = anomalies(filtered)
-    st.dataframe(an, use_container_width=True) if not an.empty else st.success("Aucune opération inhabituelle détectée.")
+    show(an) if not an.empty else st.success("Aucune opération inhabituelle détectée.")
 
-with tab_imp if tab_imp is not None else st.empty():
+if tab_imp is not None:
+  with tab_imp:
     if invoices is None:
         st.info("Chargez un fichier de factures clients (client, montant TTC, date d'échéance, statut) "
                 "dans la barre latérale pour suivre les impayés, ou lancez la démonstration.")
@@ -233,16 +287,16 @@ with tab_imp if tab_imp is not None else st.empty():
         st.caption(f"Rapprochement automatique : {int(matched['rapprochee'].sum())} facture(s) "
                    f"retrouvée(s) dans les encaissements bancaires, exclue(s) des impayés ci-dessous.")
         if matched["rapprochee"].any():
-            st.dataframe(matched[matched["rapprochee"]], use_container_width=True)
+            show(matched[matched["rapprochee"]])
         summary = overdue_summary(unpaid)
         i1, i2, i3 = st.columns(3)
         i1.metric("Factures impayées", summary["overdue_count"])
         i2.metric("Montant impayé", f"{summary['overdue_amount']:,.0f} €")
         i3.metric("À encaisser sous 30 jours", f"{summary['upcoming_30d_amount']:,.0f} €")
         st.subheader("Impayés par client")
-        st.dataframe(summary["by_client"], use_container_width=True)
+        show(summary["by_client"])
         st.subheader("Factures en retard, de la plus ancienne à la plus récente")
-        st.dataframe(summary["overdue"], use_container_width=True)
+        show(summary["overdue"])
         st.subheader("✉️ Relances clients générées automatiquement")
         st.caption("Une lettre par client en retard, ton adapté à l'ancienneté : "
                    "courtoise jusqu'à 15 jours, ferme jusqu'à 45 jours, mise en demeure au-delà.")
@@ -270,21 +324,21 @@ if tab_sal is not None:
             if issues.empty:
                 st.success("Aucune anomalie détectée : salaires, NIR, IBAN et contrats cohérents.")
             else:
-                st.dataframe(issues, use_container_width=True)
+                show(issues)
             st.subheader("Alertes RH")
             alerts = contract_alerts(employees)
             if alerts.empty:
                 st.success("Aucune alerte : pas de fin de contrat proche ni de période d'essai en cours.")
             else:
-                st.dataframe(alerts, use_container_width=True)
+                show(alerts)
             st.subheader("Effectif (données sensibles masquées)")
             display = employees.copy()
             display["nir"] = display["nir"].astype(str).str.replace(r"^(\d{5})\d+(\d{2})$", r"\1*****\2", regex=True)
             display["iban"] = display["iban"].astype(str).str.replace(r"^(.{4}).*(.{4})$", r"\1 **** **** \2", regex=True)
-            st.dataframe(display, use_container_width=True)
+            show(display)
 
 with tab_data:
-    st.dataframe(filtered.sort_values("date", ascending=False), use_container_width=True)
+    show(filtered.sort_values("date", ascending=False))
     buffer = io.BytesIO()
     filtered.to_excel(buffer, index=False)
     st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")
