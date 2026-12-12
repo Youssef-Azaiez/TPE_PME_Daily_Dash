@@ -163,3 +163,21 @@ def test_employee_validation():
     assert "IBAN invalide" in messages
     summary = payroll_summary(emp)
     assert summary["effectif"] == 2 and summary["brut_mensuel"] == 6200
+
+
+def test_contract_alerts_and_payroll_forecast():
+    from core import contract_alerts, preprocess_employees, weekly_forecast_with_payroll
+    emp = preprocess_employees(pd.DataFrame({
+        "Nom": ["Durand", "Martin"], "Prénom": ["Noah", "Léa"],
+        "Poste": ["Commercial", "Office Manager"], "Contrat": ["CDD", "CDI"],
+        "Date d'entrée": ["2026-02-01", "2026-11-01"], "Date de fin": ["2026-12-31", ""],
+        "Salaire brut": [3000, 3200], "Salaire net": [2340, 2496], "NIR": ["", ""], "IBAN": ["", ""],
+    }))
+    alerts = contract_alerts(emp, today="2026-12-12")
+    text = " ".join(alerts["alerte"])
+    assert "Fin de contrat dans 19 jours" in text
+    assert "période d'essai" in text
+    df = preprocess(sample())
+    fc = weekly_forecast_with_payroll(df, employees=emp, today="2026-12-12")
+    assert (fc["paie_programmee"] < 0).sum() >= 3  # paie mensuelle sur 13 semaines
+    assert fc["solde_projete"].iloc[-1] < weekly_forecast_with_payroll(df, today="2026-12-12")["solde_projete"].iloc[-1]

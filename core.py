@@ -523,3 +523,57 @@ def payroll_summary(df: pd.DataFrame, charges_rate: float = 0.42) -> dict:
     return {"effectif": len(df), "brut_mensuel": round(brut, 2), "net_mensuel": round(net, 2),
             "cout_employeur_mensuel": round(brut * (1 + charges_rate), 2),
             "cout_employeur_annuel": round(brut * (1 + charges_rate) * 12, 2)}
+
+
+def contract_alerts(df: pd.DataFrame, today=None, within_days: int = 60) -> pd.DataFrame:
+    """Alertes RH : fins de contrat proches ou dépassées, entrées récentes (période d'essai)."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    alerts = []
+    for _, row in df.iterrows():
+        who = f"{row['prenom']} {row['nom']} ({row['poste']})"
+        if pd.notna(row["date_fin"]):
+            days = (row["date_fin"] - today).days
+            if days < 0:
+                alerts.append({"salarie": who, "alerte": f"Contrat terminé depuis {-days} jours",
+                               "echeance": row["date_fin"]})
+            elif days <= within_days:
+                alerts.append({"salarie": who, "alerte": f"Fin de contrat dans {days} jours : renouvellement ou sortie à préparer",
+                               "echeance": row["date_fin"]})
+        if pd.notna(row["date_entree"]):
+            days_in = (today - row["date_entree"]).days
+            if 0 <= days_in <= 120 and normalize(row["contrat"]) == "cdi":
+                alerts.append({"salarie": who,
+                               "alerte": f"Entrée récente ({days_in} jours) : période d'essai à confirmer",
+                               "echeance": row["date_entree"] + pd.Timedelta(days=120)})
+    return pd.DataFrame(alerts, columns=["salarie", "alerte", "echeance"]).sort_values("echeance")
+
+
+def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
+                                 employees: pd.DataFrame | None = None, weeks: int = 13,
+                                 today=None, client_delay_days: int = 0,
+                                 revenue_change_pct: float = 0.0,
+                                 charges_rate: float = 0.42) -> pd.DataFrame:
+    """Prévision 13 semaines incluant la paie comme décaissement programmé.
+
+    Le coût employeur mensuel est réparti sur les semaines contenant le
+    28 du mois (jour de paie usuel). Les salaires déjà présents dans
+    l'historique bancaire restent dans la moyenne : en usage réel,
+    exclure la catégorie salaires de l'historique pour éviter le double
+    comptage, l'app l'indique.
+    """
+    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct)
+    if employees is None or not len(employees):
+        base["paie_programmee"] = 0.0
+        return base
+    monthly_cost = payroll_summary(employees, charges_rate)["cout_employeur_mensuel"]
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    payroll = []
+    for _, row in base.iterrows():
+        start, end = row["debut"], row["debut"] + pd.Timedelta(weeks=1)
+        paydays = [d for d in pd.date_range(start, end, freq="D") if d.day == 28]
+        payroll.append(-monthly_cost if paydays else 0.0)
+    base["paie_programmee"] = payroll
+    base["flux_net"] = (base["flux_net"] + base["paie_programmee"]).round(2)
+    start_balance = float(df["amount"].sum())
+    base["solde_projete"] = (start_balance + base["flux_net"].cumsum()).round(2)
+    return base

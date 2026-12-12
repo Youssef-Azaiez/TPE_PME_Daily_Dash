@@ -59,6 +59,9 @@ dans Excel chaque mois.
   au brut, NIR invalide (clé de contrôle) ou en double, IBAN invalide,
   contrat terminé encore dans l'effectif. NIR et IBAN sont masqués à
   l'affichage.
+- **Paie intégrée à la prévision** : le coût employeur mensuel est
+  programmé dans la prévision à 13 semaines, avec alertes RH (fins de
+  contrat proches, périodes d'essai à confirmer).
 - **Mode démonstration** intégré, avec 212 transactions, 18 factures et 8 fiches salariés
   entièrement fictifs sur 12 mois, pour tester sans données réelles.
 

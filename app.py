@@ -13,7 +13,8 @@ from auth import authenticate, can, load_users
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   all_reminders, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
-                  validate_employees, weekly_forecast,
+                  contract_alerts, validate_employees, weekly_forecast,
+                  weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide")
@@ -195,7 +196,10 @@ with tab_prev if tab_prev is not None else st.empty():
     sc1, sc2 = st.columns(2)
     delay = sc1.slider("Retard de paiement client (jours)", 0, 60, 0, step=5)
     change = sc2.slider("Variation des encaissements (%)", -50, 50, 0, step=5)
-    weekly = weekly_forecast(filtered, invoices, client_delay_days=delay, revenue_change_pct=change)
+    weekly = weekly_forecast_with_payroll(filtered, invoices, employees,
+                                          client_delay_days=delay, revenue_change_pct=change)
+    if employees is not None:
+        st.caption("Paie incluse : le coût employeur mensuel est programmé chaque semaine contenant le 28 du mois.")
     chart = alt.Chart(weekly).mark_area(opacity=0.25, color="#2563EB").encode(
         x=alt.X("debut:T", title="Semaine"), y=alt.Y("solde_projete:Q", title="Solde projeté (€)"))
     line = alt.Chart(weekly).mark_line(point=True, color="#2563EB").encode(
@@ -267,6 +271,12 @@ if tab_sal is not None:
                 st.success("Aucune anomalie détectée : salaires, NIR, IBAN et contrats cohérents.")
             else:
                 st.dataframe(issues, use_container_width=True)
+            st.subheader("Alertes RH")
+            alerts = contract_alerts(employees)
+            if alerts.empty:
+                st.success("Aucune alerte : pas de fin de contrat proche ni de période d'essai en cours.")
+            else:
+                st.dataframe(alerts, use_container_width=True)
             st.subheader("Effectif (données sensibles masquées)")
             display = employees.copy()
             display["nir"] = display["nir"].astype(str).str.replace(r"^(\d{5})\d+(\d{2})$", r"\1*****\2", regex=True)
