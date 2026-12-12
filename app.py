@@ -194,6 +194,11 @@ if filtered.empty:
     st.warning("Aucune transaction sur cette sélection.")
     st.stop()
 
+unpaid_invoices = invoices
+if invoices is not None and len(invoices):
+    _matched = match_invoices(df, invoices)
+    unpaid_invoices = _matched[~_matched["rapprochee"]].drop(columns=["rapprochee", "date_encaissement"])
+
 k = kpis(filtered)
 delta = period_delta(df, start, end)
 health = health_indicators(filtered, invoices)
@@ -232,7 +237,7 @@ tab_sal = tabs.get("👥 Salariés")
 
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
-    ex = executive_summary(filtered, invoices, employees)
+    ex = executive_summary(filtered, unpaid_invoices, employees)
     d1, d2, d3 = st.columns(3)
     d1.metric("💶 Combien il reste", f"{ex['solde']:,.0f} €".replace(",", " "))
     d2.metric("⏳ Combien de temps ça tient", f"{ex['runway_mois']} mois" if ex['runway_mois'] else "—")
@@ -288,7 +293,7 @@ if tab_prev is not None:
     sc1, sc2 = st.columns(2)
     delay = sc1.slider("Retard de paiement client (jours)", 0, 60, 0, step=5)
     change = sc2.slider("Variation des encaissements (%)", -50, 50, 0, step=5)
-    weekly = weekly_forecast_with_payroll(filtered, invoices, employees,
+    weekly = weekly_forecast_with_payroll(filtered, unpaid_invoices, employees,
                                           client_delay_days=delay, revenue_change_pct=change)
     if employees is not None:
         st.caption("Paie incluse : le coût employeur mensuel est programmé chaque semaine contenant le 28 du mois.")
@@ -343,7 +348,7 @@ if tab_imp is not None:
         st.subheader("Factures en retard, de la plus ancienne à la plus récente")
         show(summary["overdue"])
         st.subheader("🎯 Plan de recouvrement : prochaine action par client")
-        show(collection_plan(unpaid))
+        show(collection_plan(unpaid)[["client", "montant_du", "prochaine_action", "niveau", "factures", "retard_max_jours"]])
         st.subheader("✉️ Relances clients générées automatiquement")
         st.caption("Une lettre par client en retard, ton adapté à l'ancienneté : "
                    "courtoise jusqu'à 15 jours, ferme jusqu'à 45 jours, mise en demeure au-delà.")
@@ -395,7 +400,9 @@ if tab_ch is not None:
             ch2.metric("Reste à encaisser", f"{analysis['reste_a_encaisser'].sum():,.0f} €".replace(",", " "))
             ch3.metric("Trésorerie bloquée (encaissements + retenues)",
                        f"{analysis['tresorerie_bloquee'].sum():,.0f} €".replace(",", " "))
-            show(analysis.rename(columns={"facture": "facture_ch"}))
+            show(analysis.rename(columns={"facture": "facture_ch"})[["chantier", "tresorerie_bloquee",
+                 "reste_a_facturer", "reste_a_encaisser", "client", "marche", "facture_ch",
+                 "encaisse", "retenue", "avancement", "pct_facture"]])
 
 with tab_data:
     show(filtered.sort_values("date", ascending=False))
