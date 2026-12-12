@@ -129,3 +129,42 @@ def top_counterparties(df: pd.DataFrame, n: int = 15) -> pd.DataFrame:
         .sort_values("abs_total", ascending=False)
         .head(n)
     )
+
+
+def recurring_charges(df: pd.DataFrame, min_months: int = 3) -> pd.DataFrame:
+    """Charges présentes sur au moins `min_months` mois distincts, avec tendance."""
+    charges = df[df["amount"] < 0].copy()
+    charges["month"] = charges["date"].dt.to_period("M")
+    g = charges.groupby(["counterparty", "category"]).agg(
+        months=("month", "nunique"),
+        operations=("amount", "count"),
+        monthly_avg=("amount", lambda s: s.groupby(charges.loc[s.index, "month"]).sum().mean()),
+        last_amount=("amount", "last"),
+        total=("amount", "sum"),
+    ).reset_index()
+    g = g[g["months"] >= min_months].copy()
+    g["variation_pct"] = ((g["last_amount"].abs() - g["monthly_avg"].abs()) / g["monthly_avg"].abs() * 100).round(1)
+    return g.sort_values("total")
+
+
+def forecast(df: pd.DataFrame, horizons=(30, 60, 90)) -> pd.DataFrame:
+    """Projection simple : flux net moyen mensuel des 3 derniers mois complets."""
+    monthly = monthly_cashflow(df)
+    recent = monthly.tail(3)
+    avg_net = float(recent["net"].mean()) if len(recent) else 0.0
+    current = float(df["amount"].sum())
+    rows = [
+        {"horizon_jours": h, "flux_net_mensuel_moyen": round(avg_net, 2),
+         "solde_projete": round(current + avg_net * h / 30, 2)}
+        for h in horizons
+    ]
+    return pd.DataFrame(rows)
+
+
+def anomalies(df: pd.DataFrame, factor: float = 3.0) -> pd.DataFrame:
+    """Opérations dont le montant dépasse `factor` fois la médiane de leur catégorie."""
+    out = df.copy()
+    medians = out.groupby("category")["amount"].transform(lambda s: s.abs().median())
+    out["mediane_categorie"] = medians
+    flagged = out[(out["amount"].abs() > factor * medians) & (medians > 0)]
+    return flagged.sort_values("amount", key=lambda s: s.abs(), ascending=False)

@@ -25,6 +25,12 @@ dans Excel chaque mois.
   courbe de solde cumulé.
 - **Analyse par catégorie et par contrepartie**, export Excel de la
   sélection filtrée.
+- **Prévision de trésorerie** à 30/60/90 jours à partir du flux net
+  moyen des 3 derniers mois.
+- **Charges récurrentes** détectées automatiquement, avec écart du
+  dernier mois par rapport à la moyenne mensuelle.
+- **Opérations inhabituelles** signalées (montant supérieur à 3 fois
+  la médiane de leur catégorie).
 - **Mode démonstration** intégré, avec 212 transactions entièrement
   fictives sur 12 mois, pour tester sans données réelles.
 
@@ -68,8 +74,7 @@ indépendamment de l'interface.
 ## Pistes d'évolution
 
 - Rapprochement avec les factures clients et suivi des impayés
-- Prévision de trésorerie à 30/60/90 jours
-- Alertes sur les charges récurrentes en hausse
+- Prévision affinée intégrant les échéances connues (factures à échoir)
 - Import multi-comptes et consolidation
 
 ---

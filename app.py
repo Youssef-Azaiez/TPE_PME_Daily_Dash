@@ -9,7 +9,8 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from core import by_category, kpis, load_rules, monthly_cashflow, preprocess, top_counterparties
+from core import (anomalies, by_category, forecast, kpis, load_rules,
+                  monthly_cashflow, preprocess, recurring_charges, top_counterparties)
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide")
 st.title("💰 Dashboard de trésorerie PME")
@@ -65,8 +66,8 @@ c2.metric("Total décaissé", f"{abs(k['spent']):,.0f} €")
 c3.metric("Solde net de la période", f"{k['net']:,.0f} €")
 c4.metric("Opérations", k["count"])
 
-tab_flux, tab_cat, tab_top, tab_data = st.tabs(
-    ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties", "📋 Transactions"]
+tab_flux, tab_cat, tab_top, tab_prev, tab_data = st.tabs(
+    ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties", "🔮 Prévision et alertes", "📋 Transactions"]
 )
 
 with tab_flux:
@@ -96,6 +97,19 @@ with tab_cat:
 
 with tab_top:
     st.dataframe(top_counterparties(filtered).drop(columns="abs_total"), use_container_width=True)
+
+with tab_prev:
+    st.subheader("Prévision de trésorerie")
+    st.caption("Projection simple à partir du flux net moyen des 3 derniers mois de la sélection.")
+    st.dataframe(forecast(filtered), use_container_width=True)
+    st.subheader("Charges récurrentes")
+    st.caption("Charges présentes sur au moins 3 mois, avec l'écart du dernier mois par rapport à la moyenne.")
+    rec = recurring_charges(filtered)
+    st.dataframe(rec, use_container_width=True) if not rec.empty else st.info("Aucune charge récurrente détectée.")
+    st.subheader("Opérations inhabituelles")
+    st.caption("Montants supérieurs à 3 fois la médiane de leur catégorie, à vérifier.")
+    an = anomalies(filtered)
+    st.dataframe(an, use_container_width=True) if not an.empty else st.success("Aucune opération inhabituelle détectée.")
 
 with tab_data:
     st.dataframe(filtered.sort_values("date", ascending=False), use_container_width=True)

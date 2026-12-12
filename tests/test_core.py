@@ -36,3 +36,20 @@ def test_monthly_and_category():
 def test_missing_column():
     with pytest.raises(KeyError):
         preprocess(pd.DataFrame({"a": [1]}))
+
+
+def test_recurring_forecast_anomalies():
+    from core import anomalies, forecast, recurring_charges
+    rows = []
+    for m in range(1, 7):
+        rows.append({"Nom de la contrepartie": "EDF", "Montant total (TTC)": -200 - m, "Date": f"2026-{m:02d}-05"})
+        rows.append({"Nom de la contrepartie": "Client Alpha", "Montant total (TTC)": 10000, "Date": f"2026-{m:02d}-10"})
+    rows.append({"Nom de la contrepartie": "Client Alpha", "Montant total (TTC)": 90000, "Date": "2026-06-20"})
+    df = preprocess(pd.DataFrame(rows))
+    rec = recurring_charges(df)
+    assert "EDF" in set(rec["counterparty"])
+    fc = forecast(df)
+    assert list(fc["horizon_jours"]) == [30, 60, 90]
+    assert fc["solde_projete"].is_monotonic_increasing
+    an = anomalies(df)
+    assert 90000 in set(an["amount"])
