@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
-                  merge_accounts, monthly_cashflow, overdue_summary, preprocess,
+                  all_reminders, match_invoices, merge_accounts, monthly_cashflow, overdue_summary, preprocess,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide")
@@ -134,7 +134,13 @@ with tab_imp:
         st.info("Chargez un fichier de factures clients (client, montant TTC, date d'échéance, statut) "
                 "dans la barre latérale pour suivre les impayés, ou lancez la démonstration.")
     else:
-        summary = overdue_summary(invoices)
+        matched = match_invoices(df, invoices)
+        unpaid = matched[~matched["rapprochee"]].drop(columns=["rapprochee", "date_encaissement"])
+        st.caption(f"Rapprochement automatique : {int(matched['rapprochee'].sum())} facture(s) "
+                   f"retrouvée(s) dans les encaissements bancaires, exclue(s) des impayés ci-dessous.")
+        if matched["rapprochee"].any():
+            st.dataframe(matched[matched["rapprochee"]], use_container_width=True)
+        summary = overdue_summary(unpaid)
         i1, i2, i3 = st.columns(3)
         i1.metric("Factures impayées", summary["overdue_count"])
         i2.metric("Montant impayé", f"{summary['overdue_amount']:,.0f} €")
@@ -143,6 +149,15 @@ with tab_imp:
         st.dataframe(summary["by_client"], use_container_width=True)
         st.subheader("Factures en retard, de la plus ancienne à la plus récente")
         st.dataframe(summary["overdue"], use_container_width=True)
+        st.subheader("✉️ Relances clients générées automatiquement")
+        st.caption("Une lettre par client en retard, ton adapté à l'ancienneté : "
+                   "courtoise jusqu'à 15 jours, ferme jusqu'à 45 jours, mise en demeure au-delà.")
+        for client, letter in all_reminders(unpaid).items():
+            with st.expander(f"Relance — {client}"):
+                st.text(letter)
+                st.download_button("⬇️ Télécharger la lettre", letter,
+                                   file_name=f"relance-{client}.txt",
+                                   key=f"relance-{client}")
 
 with tab_data:
     st.dataframe(filtered.sort_values("date", ascending=False), use_container_width=True)

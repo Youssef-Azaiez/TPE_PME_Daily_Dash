@@ -37,6 +37,11 @@ dans Excel chaque mois.
   échoir s'ajoutent au flux moyen projeté.
 - **Multi-comptes** : consolidation de plusieurs exports bancaires
   en une seule vue.
+- **Rapprochement automatique** factures / encaissements bancaires
+  (montant et client), les factures retrouvées sortent des impayés.
+- **Relances clients générées automatiquement**, une lettre par
+  client en retard, ton adapté à l'ancienneté de la dette
+  (courtoise, ferme, mise en demeure), téléchargeable.
 - **Mode démonstration** intégré, avec 212 transactions entièrement
   fictives sur 12 mois, pour tester sans données réelles.
 

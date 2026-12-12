@@ -77,3 +77,39 @@ def test_merge_accounts():
     merged = merge_accounts({"Compte principal": sample(), "Compte épargne": sample()})
     assert len(merged) == 8
     assert set(merged["account"]) == {"Compte principal", "Compte épargne"}
+
+
+def test_match_invoices():
+    from core import match_invoices, preprocess_invoices
+    tx = preprocess(pd.DataFrame({
+        "Nom de la contrepartie": ["Client Alpha SARL", "Client Bravo"],
+        "Montant total (TTC)": [5000, 7000],
+        "Date": ["2026-11-20", "2026-11-25"],
+    }))
+    inv = preprocess_invoices(pd.DataFrame({
+        "Client": ["Client Alpha SARL", "Client Charlie"],
+        "Montant TTC": [5000, 7000],
+        "Date d'échéance": ["2026-11-15", "2026-11-15"],
+        "Statut": ["à payer", "à payer"],
+    }))
+    matched = match_invoices(tx, inv)
+    assert matched.loc[matched["client"] == "Client Alpha SARL", "rapprochee"].iloc[0]
+    # Même montant mais autre client : pas de rapprochement
+    assert not matched.loc[matched["client"] == "Client Charlie", "rapprochee"].iloc[0]
+
+
+def test_reminders_levels_and_letter():
+    from core import all_reminders, preprocess_invoices, reminder_level
+    assert reminder_level(5) == "Relance courtoise"
+    assert reminder_level(30) == "Relance ferme"
+    assert reminder_level(90) == "Mise en demeure"
+    inv = preprocess_invoices(pd.DataFrame({
+        "Client": ["Alpha", "Alpha", "Bravo"],
+        "Montant TTC": [5000, 3000, 7000],
+        "Date d'échéance": ["2026-10-01", "2026-11-01", "2027-01-05"],
+        "Statut": ["à payer"] * 3,
+    }))
+    letters = all_reminders(inv, today="2026-12-12")
+    assert set(letters) == {"Alpha"}  # Bravo n'est pas en retard
+    assert "Mise en demeure" in letters["Alpha"]
+    assert "8,000.00 €" in letters["Alpha"] or "8000" in letters["Alpha"]

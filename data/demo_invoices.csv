@@ -1,19 +1,19 @@
 Numéro de facture,Client,Montant TTC,Date d'échéance,Statut
-F-2026-1001,Client Delta BTP,16669.62,2026-11-06,à payer
-F-2026-1002,Client Echo Immobilier,4217.98,2026-09-13,payée
-F-2026-1003,Client Alpha SARL,12106.56,2026-10-03,à payer
-F-2026-1004,Client Echo Immobilier,11914.9,2026-10-04,payée
-F-2026-1005,Client Echo Immobilier,22901.89,2026-09-09,payée
-F-2026-1006,Client Bravo SAS,3978.24,2026-12-03,à payer
-F-2026-1007,Client Bravo SAS,14354.4,2026-11-15,payée
-F-2026-1008,Client Bravo SAS,5164.17,2026-11-19,payée
-F-2026-1009,Client Alpha SARL,14502.63,2026-10-13,à payer
-F-2026-1010,Client Bravo SAS,13424.7,2026-09-21,payée
-F-2026-1011,Client Charlie,12777.64,2026-12-26,à payer
-F-2026-1012,Client Bravo SAS,19681.97,2026-11-11,payée
-F-2026-1013,Client Echo Immobilier,9305.23,2026-10-04,à payer
-F-2026-1014,Client Delta BTP,9046.69,2026-11-25,à payer
-F-2026-1015,Client Delta BTP,6464.2,2026-09-18,à payer
-F-2026-1016,Client Delta BTP,3823.35,2026-10-17,payée
-F-2026-1017,Client Echo Immobilier,15033.54,2026-09-26,à payer
-F-2026-1018,Client Charlie,15481.77,2026-11-24,payée
+F-2026-1001,Client Delta BTP,20462.21,2026-07-27,à payer
+F-2026-1002,Client Delta BTP,20497.62,2026-05-17,à payer
+F-2026-1003,Client Bravo SAS,14415.92,2026-10-17,à payer
+F-2026-1004,Client Charlie,22905.17,2026-12-22,à payer
+F-2026-1005,Client Alpha SARL,20246.76,2026-09-13,payée
+F-2026-1006,Client Alpha SARL,22103.79,2026-10-03,à payer
+F-2026-1007,Client Delta BTP,11781.62,2026-10-04,payée
+F-2026-1008,Client Delta BTP,4241.32,2026-09-09,payée
+F-2026-1009,Client Echo Immobilier,22901.89,2026-12-03,à payer
+F-2026-1010,Client Alpha SARL,14689.96,2026-10-11,à payer
+F-2026-1011,Client Bravo SAS,14354.4,2026-11-19,payée
+F-2026-1012,Client Bravo SAS,5164.17,2026-10-13,à payer
+F-2026-1013,Client Echo Immobilier,17954.33,2026-09-21,à payer
+F-2026-1014,Client Delta BTP,17288.4,2026-12-26,à payer
+F-2026-1015,Client Delta BTP,15296.8,2026-12-13,à payer
+F-2026-1016,Client Bravo SAS,19681.97,2026-10-04,payée
+F-2026-1017,Client Charlie,14029.13,2026-11-25,à payer
+F-2026-1018,Client Charlie,15788.14,2026-09-05,payée

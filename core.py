@@ -257,3 +257,93 @@ def merge_accounts(frames: dict[str, pd.DataFrame], rules: dict | None = None) -
     if not parts:
         raise ValueError("Aucun compte à consolider")
     return pd.concat(parts, ignore_index=True).sort_values("date").reset_index(drop=True)
+
+
+def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
+                   tolerance: float = 0.01) -> pd.DataFrame:
+    """Rapproche les factures des encaissements bancaires.
+
+    Une facture est rapprochée si un encaissement du même montant (à la
+    tolérance près) provient d'une contrepartie dont le nom recoupe celui
+    du client. Chaque encaissement ne sert qu'une fois.
+    """
+    generic = {"client", "sarl", "sas", "sasu", "eurl", "sa", "sci", "entreprise", "societe", "groupe"}
+    credits = transactions[transactions["amount"] > 0].copy()
+    credits["used"] = False
+    results = []
+    for _, inv in invoices.iterrows():
+        client_tokens = {t for t in normalize(inv["client"]).split() if len(t) > 2} - generic
+        match = None
+        for idx, tx in credits[~credits["used"]].iterrows():
+            if abs(tx["amount"] - inv["amount"]) > tolerance:
+                continue
+            tx_tokens = {t for t in normalize(tx["counterparty"]).split() if len(t) > 2} - generic
+            if client_tokens & tx_tokens:
+                match = idx
+                break
+        if match is not None:
+            credits.loc[match, "used"] = True
+            results.append({**inv.to_dict(), "rapprochee": True,
+                            "date_encaissement": credits.loc[match, "date"]})
+        else:
+            results.append({**inv.to_dict(), "rapprochee": False, "date_encaissement": pd.NaT})
+    return pd.DataFrame(results)
+
+
+def reminder_level(days_late: int) -> str:
+    if days_late <= 15:
+        return "Relance courtoise"
+    if days_late <= 45:
+        return "Relance ferme"
+    return "Mise en demeure"
+
+
+def reminder_letter(client: str, invoices: pd.DataFrame, sender: str = "Le service comptabilité",
+                    today=None) -> str:
+    """Génère une lettre de relance regroupant les factures impayées d'un client."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    inv = invoices.copy()
+    inv["days_late"] = (today - inv["due_date"]).dt.days
+    inv = inv[inv["days_late"] > 0].sort_values("due_date")
+    if inv.empty:
+        return ""
+    level = reminder_level(int(inv["days_late"].max()))
+    total = inv["amount"].sum()
+    lines = [
+        f"Objet : {level} — factures impayées",
+        "",
+        f"Bonjour {client},",
+        "",
+    ]
+    if level == "Relance courtoise":
+        lines.append("Sauf erreur de notre part, les factures suivantes restent en attente de règlement :")
+    elif level == "Relance ferme":
+        lines.append("Malgré nos précédents rappels, les factures suivantes demeurent impayées :")
+    else:
+        lines.append("Nous vous mettons en demeure de régler les factures suivantes, restées impayées malgré nos relances :")
+    lines.append("")
+    for _, row in inv.iterrows():
+        ref = f" {row['invoice']}" if str(row.get("invoice", "")).strip() else ""
+        lines.append(f"- Facture{ref} : {row['amount']:,.2f} €, échue le "
+                     f"{row['due_date'].strftime('%d/%m/%Y')} ({int(row['days_late'])} jours de retard)")
+    lines += [
+        "",
+        f"Montant total dû : {total:,.2f} €",
+        "",
+        "Nous vous remercions de bien vouloir procéder au règlement dans les meilleurs délais, "
+        "ou de nous contacter si un règlement a déjà été effectué.",
+        "",
+        "Cordialement,",
+        sender,
+    ]
+    return "\n".join(lines)
+
+
+def all_reminders(invoices: pd.DataFrame, sender: str = "Le service comptabilité", today=None) -> dict[str, str]:
+    """Une lettre de relance par client ayant au moins une facture en retard."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    overdue = invoices[(today - invoices["due_date"]).dt.days > 0]
+    return {
+        client: reminder_letter(client, group, sender=sender, today=today)
+        for client, group in overdue.groupby("client")
+    }
