@@ -11,9 +11,10 @@ import streamlit as st
 
 from auth import authenticate, can, load_users
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
-                  all_reminders, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
+                  all_reminders, chantier_analysis, collection_plan, detect_columns,
+                  executive_summary, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
-                  contract_alerts, validate_employees, weekly_forecast,
+                  contract_alerts, preprocess_chantiers, validate_employees, weekly_forecast,
                   weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
@@ -44,6 +45,13 @@ LABELS = {
     "nom": "Nom", "prenom": "Prénom", "poste": "Poste", "contrat": "Contrat",
     "date_entree": "Date d'entrée", "date_fin": "Date de fin",
     "salaire_brut": "Salaire brut (€)", "salaire_net": "Salaire net (€)",
+    "montant_du": "Montant dû (€)", "retard_max_jours": "Retard max (jours)",
+    "niveau_relance": "Niveau", "prochaine_action": "Prochaine action",
+    "chantier": "Chantier", "marche": "Marché (€)", "facture_ch": "Facturé (€)",
+    "encaisse": "Encaissé (€)", "retenue": "Retenue de garantie (€)",
+    "avancement": "Avancement (%)", "reste_a_facturer": "Reste à facturer (€)",
+    "reste_a_encaisser": "Reste à encaisser (€)", "tresorerie_bloquee": "Trésorerie bloquée (€)",
+    "pct_facture": "Facturé (%)",
     "nir": "NIR (masqué)", "iban": "IBAN (masqué)", "mediane_categorie": "Médiane catégorie (€)",
 }
 
@@ -136,9 +144,15 @@ def read_table(file):
 df = None
 invoices = None
 employees = None
+chantiers = None
 if uploaded:
     try:
         frames = {f.name.rsplit(".", 1)[0]: read_table(f) for f in uploaded}
+        for name, frame in frames.items():
+            detected = detect_columns(frame)
+            if detected:
+                st.sidebar.caption(f"Import intelligent ({name}) : colonnes reconnues "
+                                   + ", ".join(f"{k} → {v}" for k, v in detected.items()))
         df = merge_accounts(frames, rules) if len(frames) > 1 else preprocess(next(iter(frames.values())), rules)
         if len(frames) > 1:
             st.info(f"{len(frames)} comptes consolidés : {', '.join(frames)}")
@@ -149,6 +163,7 @@ elif demo or st.session_state.get("demo"):
     df = preprocess(pd.read_csv("data/demo_transactions.csv"), rules)
     invoices = preprocess_invoices(pd.read_csv("data/demo_invoices.csv"))
     employees = preprocess_employees(pd.read_csv("data/demo_employees.csv", dtype=str))
+    chantiers = preprocess_chantiers(pd.read_csv("data/demo_chantiers.csv"))
     st.info("Démonstration avec des données 100 % fictives, générées pour l'exemple.")
 
 if employees_file is not None:
@@ -194,22 +209,45 @@ c4.metric("Autonomie de trésorerie", f"{health['runway_mois']} mois" if health[
 c5.metric("Retard moyen de paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—",
           help="Ancienneté moyenne des factures clients en retard.")
 
-tab_labels = ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties"]
+tab_labels = ["🧭 Dirigeant", "📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties"]
 if can(role, "prevision"):
     tab_labels.append("🔮 Prévision et alertes")
 if can(role, "impayes"):
     tab_labels.append("⏰ Impayés")
 if can(role, "salaries"):
     tab_labels.append("👥 Salariés")
+if can(role, "prevision"):
+    tab_labels.append("🏗️ Chantiers")
 tab_labels.append("📋 Transactions")
 tabs = dict(zip(tab_labels, st.tabs(tab_labels)))
+tab_dir = tabs["🧭 Dirigeant"]
 tab_flux = tabs["📈 Flux mensuels"]
+tab_ch = tabs.get("🏗️ Chantiers")
 tab_cat = tabs["🧾 Catégories"]
 tab_top = tabs["🏆 Contreparties"]
 tab_data = tabs["📋 Transactions"]
 tab_prev = tabs.get("🔮 Prévision et alertes")
 tab_imp = tabs.get("⏰ Impayés")
 tab_sal = tabs.get("👥 Salariés")
+
+with tab_dir:
+    st.subheader("L'essentiel en 10 secondes")
+    ex = executive_summary(filtered, invoices, employees)
+    d1, d2, d3 = st.columns(3)
+    d1.metric("💶 Combien il reste", f"{ex['solde']:,.0f} €".replace(",", " "))
+    d2.metric("⏳ Combien de temps ça tient", f"{ex['runway_mois']} mois" if ex['runway_mois'] else "—")
+    d3.metric("🔮 Solde projeté à 13 semaines", f"{ex['solde_13_semaines']:,.0f} €".replace(",", " "))
+    if ex["prochaine_paie"]:
+        st.write(f"**Prochaine paie** : {ex['prochaine_paie']['montant']:,.0f} € le "
+                 f"{ex['prochaine_paie']['date'].strftime('%d/%m/%Y')}".replace(",", " "))
+    if ex["plus_gros_impaye"]:
+        st.write(f"**Plus gros impayé** : {ex['plus_gros_impaye']['client']} — "
+                 f"{ex['plus_gros_impaye']['montant']:,.0f} €".replace(",", " "))
+    if ex["alertes"]:
+        for alert in ex["alertes"]:
+            st.warning(f"⚠️ {alert}")
+    else:
+        st.success("Aucune alerte : trésorerie saine sur l'horizon de prévision.")
 
 with tab_flux:
     monthly = monthly_cashflow(filtered)
@@ -304,6 +342,8 @@ if tab_imp is not None:
         show(summary["by_client"])
         st.subheader("Factures en retard, de la plus ancienne à la plus récente")
         show(summary["overdue"])
+        st.subheader("🎯 Plan de recouvrement : prochaine action par client")
+        show(collection_plan(unpaid))
         st.subheader("✉️ Relances clients générées automatiquement")
         st.caption("Une lettre par client en retard, ton adapté à l'ancienneté : "
                    "courtoise jusqu'à 15 jours, ferme jusqu'à 45 jours, mise en demeure au-delà.")
@@ -343,6 +383,19 @@ if tab_sal is not None:
             display["nir"] = display["nir"].astype(str).str.replace(r"^(\d{5})\d+(\d{2})$", r"\1*****\2", regex=True)
             display["iban"] = display["iban"].astype(str).str.replace(r"^(.{4}).*(.{4})$", r"\1 **** **** \2", regex=True)
             show(display)
+
+if tab_ch is not None:
+    with tab_ch:
+        if chantiers is None:
+            st.info("Lancez la démonstration pour voir la trésorerie par chantier.")
+        else:
+            analysis = chantier_analysis(chantiers)
+            ch1, ch2, ch3 = st.columns(3)
+            ch1.metric("Reste à facturer", f"{analysis['reste_a_facturer'].sum():,.0f} €".replace(",", " "))
+            ch2.metric("Reste à encaisser", f"{analysis['reste_a_encaisser'].sum():,.0f} €".replace(",", " "))
+            ch3.metric("Trésorerie bloquée (encaissements + retenues)",
+                       f"{analysis['tresorerie_bloquee'].sum():,.0f} €".replace(",", " "))
+            show(analysis.rename(columns={"facture": "facture_ch"}))
 
 with tab_data:
     show(filtered.sort_values("date", ascending=False))

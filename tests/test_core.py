@@ -181,3 +181,29 @@ def test_contract_alerts_and_payroll_forecast():
     fc = weekly_forecast_with_payroll(df, employees=emp, today="2026-12-12")
     assert (fc["paie_programmee"] < 0).sum() >= 3  # paie mensuelle sur 13 semaines
     assert fc["solde_projete"].iloc[-1] < weekly_forecast_with_payroll(df, today="2026-12-12")["solde_projete"].iloc[-1]
+
+
+def test_executive_collection_chantiers_import():
+    from core import (chantier_analysis, collection_plan, detect_columns,
+                      executive_summary, preprocess_chantiers, preprocess_invoices)
+    df = preprocess(sample())
+    inv = preprocess_invoices(pd.DataFrame({
+        "Client": ["Alpha", "Bravo"], "Montant TTC": [5000, 9000],
+        "Date d'échéance": ["2026-10-01", "2026-12-01"], "Statut": ["à payer"] * 2}))
+    summary = executive_summary(df, inv, today="2026-12-12")
+    assert summary["solde"] == 5300.0
+    assert summary["plus_gros_impaye"]["client"] == "Bravo"
+    assert any("impayée" in a for a in summary["alertes"])
+    plan = collection_plan(inv, today="2026-12-12")
+    assert plan.iloc[0]["client"] == "Bravo"
+    assert "recommandé" in plan.loc[plan["client"] == "Alpha", "prochaine_action"].iloc[0]
+    chantiers = chantier_analysis(preprocess_chantiers(pd.DataFrame({
+        "Chantier": ["A", "B"], "Montant du marché": [100000, 50000],
+        "Facturé": [80000, 50000], "Encaissé": [60000, 50000],
+        "Retenue de garantie": [4000, 2500]})))
+    assert chantiers.iloc[0]["chantier"] == "A"
+    assert chantiers.iloc[0]["reste_a_facturer"] == 20000
+    assert chantiers.iloc[0]["tresorerie_bloquee"] == 24000
+    detected = detect_columns(sample())
+    assert detected["counterparty"] == "Nom de la contrepartie"
+    assert detected["amount"] == "Montant total (TTC)"

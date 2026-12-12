@@ -62,6 +62,14 @@ dans Excel chaque mois.
 - **Paie intégrée à la prévision** : le coût employeur mensuel est
   programmé dans la prévision à 13 semaines, avec alertes RH (fins de
   contrat proches, périodes d'essai à confirmer).
+- **Mode dirigeant** : l'essentiel en 10 secondes — solde, autonomie,
+  solde projeté à 13 semaines, prochaine paie, plus gros impayé, alertes.
+- **Plan de recouvrement** : prochaine action par client selon
+  l'ancienneté de la dette, de la relance courtoise au contentieux.
+- **Trésorerie par chantier** (BTP) : reste à facturer, reste à
+  encaisser, retenues de garantie, trésorerie bloquée par affaire.
+- **Import intelligent** : reconnaissance automatique des colonnes des
+  fichiers importés, rapport affiché à l'utilisateur.
 - **Mode démonstration** intégré, avec 212 transactions, 18 factures et 8 fiches salariés
   entièrement fictifs sur 12 mois, pour tester sans données réelles.
 

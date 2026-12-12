@@ -577,3 +577,116 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
     start_balance = float(df["amount"].sum())
     base["solde_projete"] = (start_balance + base["flux_net"].cumsum()).round(2)
     return base
+
+
+# --- Mode dirigeant, recouvrement, chantiers, import intelligent ---
+
+def executive_summary(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
+                      employees: pd.DataFrame | None = None, today=None) -> dict:
+    """Les réponses aux 3 questions du dirigeant : combien il reste,
+    combien de temps ça tient, qu'est-ce qui va faire mal."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    health = health_indicators(df, invoices, today=today)
+    alerts = []
+    biggest_overdue = None
+    if invoices is not None and len(invoices):
+        summary = overdue_summary(invoices, today=today)
+        if summary["overdue_count"]:
+            alerts.append(f"{summary['overdue_count']} facture(s) impayée(s) pour "
+                          f"{summary['overdue_amount']:,.0f} €".replace(",", " "))
+            if len(summary["by_client"]):
+                top = summary["by_client"].iloc[0]
+                biggest_overdue = {"client": top["client"], "montant": float(top["total"])}
+    next_payroll = None
+    if employees is not None and len(employees):
+        cost = payroll_summary(employees)["cout_employeur_mensuel"]
+        payday = today.replace(day=28)
+        if payday <= today:
+            payday = (today + pd.offsets.MonthBegin(1)).replace(day=28)
+        next_payroll = {"date": payday, "montant": cost}
+        if health["solde"] < cost:
+            alerts.append("Le solde ne couvre pas la prochaine paie")
+    if health["runway_mois"] is not None and health["runway_mois"] < 2:
+        alerts.append(f"Autonomie faible : {health['runway_mois']} mois de décaissements")
+    weekly = weekly_forecast_with_payroll(df, invoices, employees, today=today)
+    negative = weekly[weekly["solde_projete"] < 0]
+    if len(negative):
+        alerts.append(f"Solde projeté négatif en semaine {int(negative['semaine'].iloc[0])}")
+    return {"solde": health["solde"], "runway_mois": health["runway_mois"],
+            "flux_net_mensuel_moyen": health["flux_net_mensuel_moyen"],
+            "retard_moyen_jours": health["retard_moyen_jours"],
+            "prochaine_paie": next_payroll, "plus_gros_impaye": biggest_overdue,
+            "alertes": alerts, "solde_13_semaines": float(weekly["solde_projete"].iloc[-1])}
+
+
+def collection_plan(invoices: pd.DataFrame, today=None) -> pd.DataFrame:
+    """Plan de recouvrement : prochaine action par client selon l'ancienneté."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    overdue = invoices[(today - invoices["due_date"]).dt.days > 0].copy()
+    if overdue.empty:
+        return pd.DataFrame(columns=["client", "montant_du", "factures", "retard_max_jours",
+                                     "niveau", "prochaine_action"])
+    overdue["days_late"] = (today - overdue["due_date"]).dt.days
+    rows = []
+    for client, group in overdue.groupby("client"):
+        max_late = int(group["days_late"].max())
+        level = reminder_level(max_late)
+        action = {"Relance courtoise": "Envoyer la relance courtoise par e-mail",
+                  "Relance ferme": "Appeler le client, puis envoyer la relance ferme",
+                  "Mise en demeure": "Envoyer la mise en demeure en recommandé, préparer le dossier contentieux"}[level]
+        rows.append({"client": client, "montant_du": round(float(group["amount"].sum()), 2),
+                     "factures": len(group), "retard_max_jours": max_late,
+                     "niveau": level, "prochaine_action": action})
+    return pd.DataFrame(rows).sort_values("montant_du", ascending=False).reset_index(drop=True)
+
+
+CHANTIER_ALIASES = {
+    "chantier": ["chantier", "affaire", "projet"],
+    "client": ["client", "maitre d'ouvrage", "maître d'ouvrage"],
+    "marche": ["montant du marche", "montant du marché", "marche", "marché"],
+    "facture": ["facture", "situe", "situé", "travaux factures"],
+    "encaisse": ["encaisse", "encaissé"],
+    "retenue": ["retenue de garantie", "retenue"],
+    "avancement": ["avancement", "avancement %", "% avancement"],
+}
+
+
+def preprocess_chantiers(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+    mapping = {}
+    for target, aliases in CHANTIER_ALIASES.items():
+        col = _find_column(df, aliases)
+        if col is not None:
+            mapping[col] = target
+    for required in ("chantier", "marche"):
+        if required not in mapping.values():
+            raise KeyError(f"Colonne chantier introuvable : {required}")
+    df = df.rename(columns=mapping)
+    for col in CHANTIER_ALIASES:
+        if col not in df.columns:
+            df[col] = 0 if col not in ("chantier", "client") else ""
+    for col in ("marche", "facture", "encaisse", "retenue", "avancement"):
+        df[col] = pd.to_numeric(df[col].astype(str).str.replace(" ", "").str.replace(",", ".")
+                                .str.replace("%", ""), errors="coerce").fillna(0)
+    return df[list(CHANTIER_ALIASES)].reset_index(drop=True)
+
+
+def chantier_analysis(df: pd.DataFrame) -> pd.DataFrame:
+    """Trésorerie par chantier : reste à facturer, reste à encaisser, retenues."""
+    out = df.copy()
+    out["reste_a_facturer"] = (out["marche"] - out["facture"]).round(2)
+    out["reste_a_encaisser"] = (out["facture"] - out["encaisse"]).round(2)
+    out["tresorerie_bloquee"] = (out["reste_a_encaisser"] + out["retenue"]).round(2)
+    out["pct_facture"] = (out["facture"] / out["marche"] * 100).round(1)
+    return out.sort_values("tresorerie_bloquee", ascending=False).reset_index(drop=True)
+
+
+def detect_columns(df: pd.DataFrame) -> dict:
+    """Import intelligent : rapport de reconnaissance des colonnes d'un fichier."""
+    report = {}
+    for target, aliases in {**COLUMN_ALIASES, **INVOICE_ALIASES}.items():
+        col = _find_column(df, aliases)
+        if col is not None:
+            report[target] = col
+    return report
