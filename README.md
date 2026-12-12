@@ -42,6 +42,11 @@ dans Excel chaque mois.
 - **Relances clients générées automatiquement**, une lettre par
   client en retard, ton adapté à l'ancienneté de la dette
   (courtoise, ferme, mise en demeure), téléchargeable.
+- **Prévision glissante sur 13 semaines avec scénarios** : retard de
+  paiement client, variation d'activité, alerte si le solde projeté
+  devient négatif — le standard des outils payants de cash management.
+- **Indicateurs de santé** : autonomie de trésorerie (runway en mois),
+  retard moyen de paiement, variations vs la période précédente.
 - **Mode démonstration** intégré, avec 212 transactions entièrement
   fictives sur 12 mois, pour tester sans données réelles.
 

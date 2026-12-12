@@ -347,3 +347,69 @@ def all_reminders(invoices: pd.DataFrame, sender: str = "Le service comptabilit�
         client: reminder_letter(client, group, sender=sender, today=today)
         for client, group in overdue.groupby("client")
     }
+
+
+def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, weeks: int = 13,
+                    today=None, client_delay_days: int = 0, revenue_change_pct: float = 0.0) -> pd.DataFrame:
+    """Prévision glissante sur 13 semaines, comme les outils de cash management.
+
+    Combine le flux net hebdomadaire moyen récent, les factures à échoir
+    (décalées de `client_delay_days` en scénario) et une variation
+    d'activité `revenue_change_pct` appliquée aux encaissements moyens.
+    """
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    recent = df[df["date"] > today - pd.Timedelta(weeks=12)]
+    weeks_observed = max(1, min(12, (today - df["date"].min()).days // 7 or 1))
+    avg_in = float(recent.loc[recent["amount"] > 0, "amount"].sum()) / weeks_observed
+    avg_out = float(recent.loc[recent["amount"] < 0, "amount"].sum()) / weeks_observed
+    avg_in *= 1 + revenue_change_pct / 100
+    balance = float(df["amount"].sum())
+    rows = []
+    for w in range(1, weeks + 1):
+        start = today + pd.Timedelta(weeks=w - 1)
+        end = today + pd.Timedelta(weeks=w)
+        expected = 0.0
+        if invoices is not None and len(invoices):
+            due = invoices["due_date"] + pd.Timedelta(days=client_delay_days)
+            expected = float(invoices.loc[(due > start) & (due <= end), "amount"].sum())
+        net = avg_in + avg_out + expected
+        balance += net
+        rows.append({"semaine": w, "debut": start, "encaissements_moyens": round(avg_in, 2),
+                     "decaissements_moyens": round(avg_out, 2),
+                     "factures_a_echoir": round(expected, 2),
+                     "flux_net": round(net, 2), "solde_projete": round(balance, 2)})
+    return pd.DataFrame(rows)
+
+
+def health_indicators(df: pd.DataFrame, invoices: pd.DataFrame | None = None, today=None) -> dict:
+    """Indicateurs de santé de trésorerie : runway, burn mensuel, DSO approximatif."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    monthly = monthly_cashflow(df)
+    recent = monthly.tail(3)
+    avg_out = float(recent["decaissements"].mean()) if len(recent) else 0.0
+    avg_net = float(recent["net"].mean()) if len(recent) else 0.0
+    balance = float(df["amount"].sum())
+    runway = round(balance / abs(avg_out), 1) if avg_out else None
+    dso = None
+    if invoices is not None and len(invoices):
+        overdue = invoices[invoices["due_date"] < today]
+        if len(overdue):
+            dso = int((today - overdue["due_date"]).dt.days.mean())
+    return {"solde": round(balance, 2), "decaissements_mensuels_moyens": round(avg_out, 2),
+            "flux_net_mensuel_moyen": round(avg_net, 2), "runway_mois": runway,
+            "retard_moyen_jours": dso}
+
+
+def period_delta(df: pd.DataFrame, start, end) -> dict:
+    """Variation des encaissements/décaissements vs la période précédente de même durée."""
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    length = end - start
+    current = df[(df["date"] >= start) & (df["date"] <= end)]
+    previous = df[(df["date"] >= start - length) & (df["date"] < start)]
+    def totals(frame):
+        return (float(frame.loc[frame["amount"] > 0, "amount"].sum()),
+                float(frame.loc[frame["amount"] < 0, "amount"].sum()))
+    cur_in, cur_out = totals(current)
+    prev_in, prev_out = totals(previous)
+    pct = lambda cur, prev: round((cur - prev) / abs(prev) * 100, 1) if prev else None
+    return {"encaissements_pct": pct(cur_in, prev_in), "decaissements_pct": pct(abs(cur_out), abs(prev_out))}

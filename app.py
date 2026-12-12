@@ -10,7 +10,8 @@ import pandas as pd
 import streamlit as st
 
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
-                  all_reminders, match_invoices, merge_accounts, monthly_cashflow, overdue_summary, preprocess,
+                  all_reminders, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
+                  overdue_summary, period_delta, preprocess, weekly_forecast,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide")
@@ -78,11 +79,19 @@ if filtered.empty:
     st.stop()
 
 k = kpis(filtered)
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Total encaissé", f"{k['received']:,.0f} €")
-c2.metric("Total décaissé", f"{abs(k['spent']):,.0f} €")
+delta = period_delta(df, start, end)
+health = health_indicators(filtered, invoices)
+c1, c2, c3, c4, c5 = st.columns(5)
+c1.metric("Total encaissé", f"{k['received']:,.0f} €",
+          delta=f"{delta['encaissements_pct']:+.1f} % vs période précédente" if delta['encaissements_pct'] is not None else None)
+c2.metric("Total décaissé", f"{abs(k['spent']):,.0f} €",
+          delta=f"{delta['decaissements_pct']:+.1f} % vs période précédente" if delta['decaissements_pct'] is not None else None,
+          delta_color="inverse")
 c3.metric("Solde net de la période", f"{k['net']:,.0f} €")
-c4.metric("Opérations", k["count"])
+c4.metric("Autonomie de trésorerie", f"{health['runway_mois']} mois" if health['runway_mois'] else "—",
+          help="Solde rapporté aux décaissements mensuels moyens des 3 derniers mois.")
+c5.metric("Retard moyen de paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—",
+          help="Ancienneté moyenne des factures clients en retard.")
 
 tab_flux, tab_cat, tab_top, tab_prev, tab_imp, tab_data = st.tabs(
     ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties", "🔮 Prévision et alertes", "⏰ Impayés", "📋 Transactions"]
@@ -118,8 +127,29 @@ with tab_top:
 
 with tab_prev:
     st.subheader("Prévision de trésorerie")
-    st.caption("Projection simple à partir du flux net moyen des 3 derniers mois de la sélection.")
+    st.caption("Projection à partir du flux net moyen des 3 derniers mois, factures à échoir incluses.")
     st.dataframe(forecast_with_schedule(filtered, invoices), use_container_width=True)
+    st.subheader("Prévision glissante sur 13 semaines et scénarios")
+    st.caption("Le standard des outils de cash management : simulez un retard de paiement client "
+               "ou une baisse d'activité et voyez l'effet immédiat sur le solde projeté.")
+    sc1, sc2 = st.columns(2)
+    delay = sc1.slider("Retard de paiement client (jours)", 0, 60, 0, step=5)
+    change = sc2.slider("Variation des encaissements (%)", -50, 50, 0, step=5)
+    weekly = weekly_forecast(filtered, invoices, client_delay_days=delay, revenue_change_pct=change)
+    chart = alt.Chart(weekly).mark_area(opacity=0.25, color="#2563EB").encode(
+        x=alt.X("debut:T", title="Semaine"), y=alt.Y("solde_projete:Q", title="Solde projeté (€)"))
+    line = alt.Chart(weekly).mark_line(point=True, color="#2563EB").encode(
+        x="debut:T", y="solde_projete:Q",
+        tooltip=["semaine:Q", alt.Tooltip("flux_net:Q", format=",.0f"),
+                 alt.Tooltip("solde_projete:Q", format=",.0f")])
+    zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color="#DC2626", strokeDash=[4, 4]).encode(y="y:Q")
+    st.altair_chart((chart + line + zero).properties(height=340), use_container_width=True)
+    if (weekly["solde_projete"] < 0).any():
+        first_negative = weekly.loc[weekly["solde_projete"] < 0, "semaine"].iloc[0]
+        st.error(f"⚠️ Tension de trésorerie : le solde projeté devient négatif en semaine {first_negative}.")
+    else:
+        st.success("Aucune tension de trésorerie détectée sur les 13 prochaines semaines dans ce scénario.")
+    st.dataframe(weekly, use_container_width=True)
     st.subheader("Charges récurrentes")
     st.caption("Charges présentes sur au moins 3 mois, avec l'écart du dernier mois par rapport à la moyenne.")
     rec = recurring_charges(filtered)

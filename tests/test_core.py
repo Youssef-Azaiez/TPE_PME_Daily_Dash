@@ -113,3 +113,22 @@ def test_reminders_levels_and_letter():
     assert set(letters) == {"Alpha"}  # Bravo n'est pas en retard
     assert "Mise en demeure" in letters["Alpha"]
     assert "8,000.00 €" in letters["Alpha"] or "8000" in letters["Alpha"]
+
+
+def test_weekly_forecast_and_scenarios():
+    from core import weekly_forecast
+    df = preprocess(sample())
+    base = weekly_forecast(df, weeks=13, today="2026-02-15")
+    assert len(base) == 13
+    stressed = weekly_forecast(df, weeks=13, today="2026-02-15", revenue_change_pct=-50)
+    assert stressed["solde_projete"].iloc[-1] < base["solde_projete"].iloc[-1]
+
+
+def test_health_and_delta():
+    from core import health_indicators, period_delta
+    df = preprocess(sample())
+    h = health_indicators(df, today="2026-02-15")
+    assert h["solde"] == 5300.0
+    assert h["runway_mois"] is not None
+    d = period_delta(df, "2026-02-01", "2026-02-28")
+    assert d["encaissements_pct"] == -100.0
