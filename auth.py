@@ -1,0 +1,62 @@
+"""Authentification et droits d'accès.
+
+Les mots de passe sont hachés (PBKDF2-HMAC-SHA256, sel aléatoire).
+En production, les comptes se définissent dans .streamlit/secrets.toml,
+jamais dans le code. Les comptes de démonstration ci-dessous ne servent
+qu'à tester l'application avec des données fictives.
+"""
+import hashlib
+import hmac
+import os
+
+ROLES = {
+    "admin": {"dashboard", "prevision", "impayes", "salaries", "admin"},
+    "user": {"dashboard", "prevision", "impayes"},
+    "viewer": {"dashboard"},
+}
+
+
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    salt = salt or os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
+    return f"pbkdf2${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        _, salt_hex, digest_hex = stored.split("$")
+    except ValueError:
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 200_000)
+    return hmac.compare_digest(digest.hex(), digest_hex)
+
+
+# Comptes de DÉMONSTRATION uniquement (données fictives).
+# En production : définir les comptes dans .streamlit/secrets.toml :
+# [users.admin]
+# password_hash = "pbkdf2$..."
+# role = "admin"
+DEMO_USERS = {
+    "admin": {"password_hash": hash_password("admin-demo", bytes.fromhex("00" * 16)), "role": "admin"},
+    "user": {"password_hash": hash_password("user-demo", bytes.fromhex("11" * 16)), "role": "user"},
+    "viewer": {"password_hash": hash_password("viewer-demo", bytes.fromhex("22" * 16)), "role": "viewer"},
+}
+
+
+def load_users(secrets: dict | None = None) -> dict:
+    if secrets and "users" in secrets:
+        return {name: {"password_hash": cfg["password_hash"], "role": cfg.get("role", "viewer")}
+                for name, cfg in secrets["users"].items()}
+    return DEMO_USERS
+
+
+def authenticate(users: dict, username: str, password: str) -> str | None:
+    """Retourne le rôle si les identifiants sont valides, sinon None."""
+    record = users.get(username.strip().lower())
+    if record and verify_password(password, record["password_hash"]):
+        return record["role"]
+    return None
+
+
+def can(role: str | None, permission: str) -> bool:
+    return permission in ROLES.get(role or "", set())

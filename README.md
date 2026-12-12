@@ -47,8 +47,20 @@ dans Excel chaque mois.
   devient négatif — le standard des outils payants de cash management.
 - **Indicateurs de santé** : autonomie de trésorerie (runway en mois),
   retard moyen de paiement, variations vs la période précédente.
-- **Mode démonstration** intégré, avec 212 transactions entièrement
-  fictives sur 12 mois, pour tester sans données réelles.
+- **Connexion sécurisée et droits d'accès par rôle** : viewer
+  (consultation du tableau de bord), user (+ prévision, impayés et
+  relances), admin (+ fiches salariés). Mots de passe hachés en
+  PBKDF2, comptes définis dans les secrets, jamais dans le code.
+  Comptes de démonstration : `admin / admin-demo`,
+  `user / user-demo`, `viewer / viewer-demo`.
+- **Fiches salariés (admin uniquement)** : effectif, masse salariale,
+  coût employeur estimé, et **contrôle automatique des données** :
+  salaire inférieur au SMIC, ratio net/brut inhabituel, net supérieur
+  au brut, NIR invalide (clé de contrôle) ou en double, IBAN invalide,
+  contrat terminé encore dans l'effectif. NIR et IBAN sont masqués à
+  l'affichage.
+- **Mode démonstration** intégré, avec 212 transactions, 18 factures et 8 fiches salariés
+  entièrement fictifs sur 12 mois, pour tester sans données réelles.
 
 ## Confidentialité
 

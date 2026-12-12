@@ -413,3 +413,113 @@ def period_delta(df: pd.DataFrame, start, end) -> dict:
     prev_in, prev_out = totals(previous)
     pct = lambda cur, prev: round((cur - prev) / abs(prev) * 100, 1) if prev else None
     return {"encaissements_pct": pct(cur_in, prev_in), "decaissements_pct": pct(abs(cur_out), abs(prev_out))}
+
+
+# --- Fiches salariés : validation et masse salariale ---
+
+EMPLOYEE_ALIASES = {
+    "nom": ["nom", "nom de famille"],
+    "prenom": ["prenom", "prénom"],
+    "poste": ["poste", "fonction", "emploi"],
+    "contrat": ["contrat", "type de contrat"],
+    "date_entree": ["date d'entree", "date d'entrée", "date embauche"],
+    "date_fin": ["date de fin", "fin de contrat"],
+    "salaire_brut": ["salaire brut", "brut mensuel", "salaire brut mensuel"],
+    "salaire_net": ["salaire net", "net mensuel", "salaire net mensuel"],
+    "nir": ["nir", "numero de securite sociale", "n° secu", "secu"],
+    "iban": ["iban"],
+}
+
+SMIC_MENSUEL_BRUT = 1801.80  # ordre de grandeur 2026, à ajuster
+
+
+def iban_valid(iban: str) -> bool:
+    iban = re.sub(r"\s+", "", str(iban)).upper()
+    if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{11,30}", iban):
+        return False
+    rearranged = iban[4:] + iban[:4]
+    numeric = "".join(str(int(c, 36)) for c in rearranged)
+    return int(numeric) % 97 == 1
+
+
+def nir_valid(nir: str) -> bool:
+    """Contrôle de format et de clé du numéro de sécurité sociale (13 chiffres + clé)."""
+    digits = re.sub(r"\D", "", str(nir))
+    if len(digits) != 15:
+        return False
+    number, key = digits[:13], int(digits[13:])
+    return 97 - (int(number) % 97) == key
+
+
+def preprocess_employees(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+    mapping = {}
+    for target, aliases in EMPLOYEE_ALIASES.items():
+        col = _find_column(df, aliases)
+        if col is not None:
+            mapping[col] = target
+    for required in ("nom", "prenom", "salaire_brut"):
+        if required not in mapping.values():
+            raise KeyError(f"Colonne salarié introuvable : {required}")
+    df = df.rename(columns=mapping)
+    for col in EMPLOYEE_ALIASES:
+        if col not in df.columns:
+            df[col] = ""
+    for col in ("salaire_brut", "salaire_net"):
+        df[col] = pd.to_numeric(df[col].astype(str).str.replace(" ", "").str.replace(",", "."),
+                                errors="coerce")
+    for col in ("date_entree", "date_fin"):
+        parsed = pd.to_datetime(df[col], errors="coerce")
+        if parsed.isna().mean() > 0.5:
+            parsed = pd.to_datetime(df[col], errors="coerce", dayfirst=True)
+        df[col] = parsed
+    return df[list(EMPLOYEE_ALIASES)].reset_index(drop=True)
+
+
+def validate_employees(df: pd.DataFrame, today=None) -> pd.DataFrame:
+    """Contrôles de cohérence des fiches salariés. Une ligne = une anomalie."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    issues = []
+    seen_nir = {}
+    for _, row in df.iterrows():
+        who = f"{row['prenom']} {row['nom']}"
+        def add(level, message):
+            issues.append({"salarie": who, "niveau": level, "anomalie": message})
+        if pd.isna(row["salaire_brut"]) or row["salaire_brut"] <= 0:
+            add("Erreur", "Salaire brut manquant ou invalide")
+        elif row["salaire_brut"] < SMIC_MENSUEL_BRUT:
+            add("À vérifier", f"Salaire brut ({row['salaire_brut']:.0f} €) inférieur au SMIC mensuel "
+                              f"({SMIC_MENSUEL_BRUT:.0f} €) : temps partiel ou erreur ?")
+        if pd.notna(row["salaire_net"]) and pd.notna(row["salaire_brut"]) and row["salaire_brut"] > 0:
+            ratio = row["salaire_net"] / row["salaire_brut"]
+            if ratio > 1:
+                add("Erreur", "Salaire net supérieur au brut")
+            elif not 0.70 <= ratio <= 0.85:
+                add("À vérifier", f"Ratio net/brut inhabituel : {ratio:.0%} (attendu environ 75-80 %)")
+        if str(row["nir"]).strip() and not nir_valid(row["nir"]):
+            add("Erreur", "Numéro de sécurité sociale invalide (format ou clé)")
+        nir_digits = re.sub(r"\D", "", str(row["nir"]))
+        if nir_digits:
+            if nir_digits in seen_nir:
+                add("Erreur", f"NIR en double avec {seen_nir[nir_digits]}")
+            seen_nir[nir_digits] = who
+        if str(row["iban"]).strip() and not iban_valid(row["iban"]):
+            add("Erreur", "IBAN invalide (clé de contrôle)")
+        contract = normalize(row["contrat"])
+        if contract and contract not in ("cdi", "cdd", "alternance", "stage", "interim", "freelance"):
+            add("À vérifier", f"Type de contrat non reconnu : {row['contrat']}")
+        if pd.notna(row["date_fin"]) and row["date_fin"] < today and contract != "cdi":
+            add("À vérifier", f"Contrat terminé le {row['date_fin'].strftime('%d/%m/%Y')} : salarié encore dans l'effectif ?")
+        if pd.notna(row["date_entree"]) and row["date_entree"] > today:
+            add("À vérifier", "Date d'entrée dans le futur")
+    return pd.DataFrame(issues, columns=["salarie", "niveau", "anomalie"])
+
+
+def payroll_summary(df: pd.DataFrame, charges_rate: float = 0.42) -> dict:
+    """Masse salariale mensuelle et coût employeur estimé."""
+    brut = float(df["salaire_brut"].sum(skipna=True))
+    net = float(df["salaire_net"].sum(skipna=True))
+    return {"effectif": len(df), "brut_mensuel": round(brut, 2), "net_mensuel": round(net, 2),
+            "cout_employeur_mensuel": round(brut * (1 + charges_rate), 2),
+            "cout_employeur_annuel": round(brut * (1 + charges_rate) * 12, 2)}

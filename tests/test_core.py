@@ -132,3 +132,34 @@ def test_health_and_delta():
     assert h["runway_mois"] is not None
     d = period_delta(df, "2026-02-01", "2026-02-28")
     assert d["encaissements_pct"] == -100.0
+
+
+def test_auth_roles():
+    from auth import authenticate, can, load_users
+    users = load_users()
+    assert authenticate(users, "admin", "admin-demo") == "admin"
+    assert authenticate(users, "admin", "mauvais") is None
+    assert can("admin", "salaries") and not can("user", "salaries")
+    assert can("viewer", "dashboard") and not can("viewer", "impayes")
+
+
+def test_employee_validation():
+    from core import iban_valid, nir_valid, payroll_summary, preprocess_employees, validate_employees
+    assert nir_valid("2900575123456" + f"{97 - int('2900575123456') % 97:02d}")
+    assert not nir_valid("123456789012345")
+    assert iban_valid("FR7630006000011234567890189")
+    assert not iban_valid("FR7630006000011234567890188")
+    emp = preprocess_employees(pd.DataFrame({
+        "Nom": ["Martin", "Durand"], "Prénom": ["Léa", "Noah"],
+        "Poste": ["Office Manager", "Commercial"], "Contrat": ["CDI", "CDD"],
+        "Date d'entrée": ["2024-03-01", "2026-02-01"], "Date de fin": ["", "2026-08-31"],
+        "Salaire brut": [3200, 3000], "Salaire net": [2496, 3100],
+        "NIR": ["", "123"], "IBAN": ["", "FR00 invalide"],
+    }))
+    issues = validate_employees(emp, today="2026-12-12")
+    messages = " ".join(issues["anomalie"])
+    assert "net supérieur au brut" in messages
+    assert "sécurité sociale invalide" in messages
+    assert "IBAN invalide" in messages
+    summary = payroll_summary(emp)
+    assert summary["effectif"] == 2 and summary["brut_mensuel"] == 6200

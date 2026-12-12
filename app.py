@@ -9,9 +9,11 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from auth import authenticate, can, load_users
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   all_reminders, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
-                  overdue_summary, period_delta, preprocess, weekly_forecast,
+                  overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
+                  validate_employees, weekly_forecast,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide")
@@ -24,12 +26,49 @@ st.caption(
 
 rules = load_rules()
 
+# --- Connexion sécurisée et droits d'accès ---
+try:
+    users = load_users(dict(st.secrets))
+except Exception:  # noqa: BLE001 - pas de secrets définis : comptes de démonstration
+    users = load_users()
+with st.sidebar:
+    st.header("🔐 Connexion")
+    if st.session_state.get("role"):
+        st.success(f"Connecté : {st.session_state['username']} ({st.session_state['role']})")
+        if st.button("Se déconnecter"):
+            st.session_state.pop("role", None)
+            st.session_state.pop("username", None)
+            st.rerun()
+    else:
+        username = st.text_input("Identifiant")
+        password = st.text_input("Mot de passe", type="password")
+        if st.button("Se connecter", use_container_width=True):
+            role = authenticate(users, username, password)
+            if role:
+                st.session_state["role"] = role
+                st.session_state["username"] = username.strip().lower()
+                st.rerun()
+            else:
+                st.error("Identifiants incorrects.")
+        st.caption("Démonstration : admin / admin-demo, user / user-demo, viewer / viewer-demo. "
+                   "En production, les comptes se définissent dans les secrets, jamais dans le code.")
+role = st.session_state.get("role")
+if not role:
+    st.info("🔐 Connectez-vous dans la barre latérale pour accéder au tableau de bord. "
+            "Les droits dépendent du rôle : viewer (consultation), user (+ impayés et relances), "
+            "admin (+ fiches salariés).")
+    st.stop()
+
 with st.sidebar:
     st.header("📂 Données")
     uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"],
                                 accept_multiple_files=True)
     invoices_file = st.file_uploader("Factures clients (optionnel, pour les impayés)",
                                      type=["xlsx", "xls", "csv"])
+    employees_file = None
+    if can(role, "salaries"):
+        employees_file = st.file_uploader("Fiches salariés (admin uniquement)",
+                                          type=["xlsx", "xls", "csv"])
     demo = st.button("▶️ Lancer la démonstration (données fictives)", use_container_width=True)
     st.markdown(
         "**Colonnes attendues** : contrepartie, montant, date. "
@@ -42,6 +81,7 @@ def read_table(file):
 
 df = None
 invoices = None
+employees = None
 if uploaded:
     try:
         frames = {f.name.rsplit(".", 1)[0]: read_table(f) for f in uploaded}
@@ -54,7 +94,14 @@ elif demo or st.session_state.get("demo"):
     st.session_state["demo"] = True
     df = preprocess(pd.read_csv("data/demo_transactions.csv"), rules)
     invoices = preprocess_invoices(pd.read_csv("data/demo_invoices.csv"))
+    employees = preprocess_employees(pd.read_csv("data/demo_employees.csv", dtype=str))
     st.info("Démonstration avec des données 100 % fictives, générées pour l'exemple.")
+
+if employees_file is not None:
+    try:
+        employees = preprocess_employees(read_table(employees_file).astype(str))
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Erreur de lecture des fiches salariés : {e}")
 
 if invoices_file is not None:
     try:
@@ -93,9 +140,22 @@ c4.metric("Autonomie de trésorerie", f"{health['runway_mois']} mois" if health[
 c5.metric("Retard moyen de paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—",
           help="Ancienneté moyenne des factures clients en retard.")
 
-tab_flux, tab_cat, tab_top, tab_prev, tab_imp, tab_data = st.tabs(
-    ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties", "🔮 Prévision et alertes", "⏰ Impayés", "📋 Transactions"]
-)
+tab_labels = ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties"]
+if can(role, "prevision"):
+    tab_labels.append("🔮 Prévision et alertes")
+if can(role, "impayes"):
+    tab_labels.append("⏰ Impayés")
+if can(role, "salaries"):
+    tab_labels.append("👥 Salariés")
+tab_labels.append("📋 Transactions")
+tabs = dict(zip(tab_labels, st.tabs(tab_labels)))
+tab_flux = tabs["📈 Flux mensuels"]
+tab_cat = tabs["🧾 Catégories"]
+tab_top = tabs["🏆 Contreparties"]
+tab_data = tabs["📋 Transactions"]
+tab_prev = tabs.get("🔮 Prévision et alertes")
+tab_imp = tabs.get("⏰ Impayés")
+tab_sal = tabs.get("👥 Salariés")
 
 with tab_flux:
     monthly = monthly_cashflow(filtered)
@@ -125,7 +185,7 @@ with tab_cat:
 with tab_top:
     st.dataframe(top_counterparties(filtered).drop(columns="abs_total"), use_container_width=True)
 
-with tab_prev:
+with tab_prev if tab_prev is not None else st.empty():
     st.subheader("Prévision de trésorerie")
     st.caption("Projection à partir du flux net moyen des 3 derniers mois, factures à échoir incluses.")
     st.dataframe(forecast_with_schedule(filtered, invoices), use_container_width=True)
@@ -159,7 +219,7 @@ with tab_prev:
     an = anomalies(filtered)
     st.dataframe(an, use_container_width=True) if not an.empty else st.success("Aucune opération inhabituelle détectée.")
 
-with tab_imp:
+with tab_imp if tab_imp is not None else st.empty():
     if invoices is None:
         st.info("Chargez un fichier de factures clients (client, montant TTC, date d'échéance, statut) "
                 "dans la barre latérale pour suivre les impayés, ou lancez la démonstration.")
@@ -188,6 +248,30 @@ with tab_imp:
                 st.download_button("⬇️ Télécharger la lettre", letter,
                                    file_name=f"relance-{client}.txt",
                                    key=f"relance-{client}")
+
+if tab_sal is not None:
+    with tab_sal:
+        if employees is None:
+            st.info("Chargez un fichier de fiches salariés dans la barre latérale, ou lancez la démonstration.")
+        else:
+            summary = payroll_summary(employees)
+            s1, s2, s3, s4 = st.columns(4)
+            s1.metric("Effectif", summary["effectif"])
+            s2.metric("Masse salariale brute / mois", f"{summary['brut_mensuel']:,.0f} €")
+            s3.metric("Coût employeur / mois (estimé)", f"{summary['cout_employeur_mensuel']:,.0f} €")
+            s4.metric("Coût employeur / an (estimé)", f"{summary['cout_employeur_annuel']:,.0f} €")
+            st.caption("Coût employeur estimé avec 42 % de charges patronales sur le brut, à ajuster selon les exonérations.")
+            st.subheader("Contrôle des fiches salariés")
+            issues = validate_employees(employees)
+            if issues.empty:
+                st.success("Aucune anomalie détectée : salaires, NIR, IBAN et contrats cohérents.")
+            else:
+                st.dataframe(issues, use_container_width=True)
+            st.subheader("Effectif (données sensibles masquées)")
+            display = employees.copy()
+            display["nir"] = display["nir"].astype(str).str.replace(r"^(\d{5})\d+(\d{2})$", r"\1*****\2", regex=True)
+            display["iban"] = display["iban"].astype(str).str.replace(r"^(.{4}).*(.{4})$", r"\1 **** **** \2", regex=True)
+            st.dataframe(display, use_container_width=True)
 
 with tab_data:
     st.dataframe(filtered.sort_values("date", ascending=False), use_container_width=True)
