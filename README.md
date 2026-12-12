@@ -5,6 +5,8 @@ tableau de bord de trésorerie lisible en 30 secondes : encaissements,
 décaissements, solde net, flux mensuels, catégories de charges et
 principales contreparties.
 
+**▶️ Démonstration en ligne : https://dashboard-tresorerie-pme.streamlit.app/**
+
 Conçu à partir d'un besoin réel de gestion administrative et financière
 en PME : suivre la trésorerie sans retraiter l'export bancaire à la main
 dans Excel chaque mois.
