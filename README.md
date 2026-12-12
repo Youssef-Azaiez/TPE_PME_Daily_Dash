@@ -1,0 +1,76 @@
+# 💰 Dashboard de trésorerie PME
+
+Application Streamlit qui transforme un export bancaire Excel ou CSV en
+tableau de bord de trésorerie lisible en 30 secondes : encaissements,
+décaissements, solde net, flux mensuels, catégories de charges et
+principales contreparties.
+
+Conçu à partir d'un besoin réel de gestion administrative et financière
+en PME : suivre la trésorerie sans retraiter l'export bancaire à la main
+dans Excel chaque mois.
+
+## Fonctionnalités
+
+- **Import flexible** : exports Excel (.xlsx, .xls) et CSV, colonnes
+  reconnues automatiquement (contrepartie, montant, date), y compris
+  les exports de type Qonto.
+- **Catégorisation automatique** par règles de mots-clés modifiables dans
+  [`rules.json`](rules.json) : salaires et charges sociales, impôts,
+  loyer, transport, assurances, énergie et télécoms, sous-traitance…
+- **Indicateurs clés** : total encaissé, total décaissé, solde net,
+  nombre d'opérations, sur la période et les catégories choisies.
+- **Flux mensuels** : encaissements et décaissements par mois, avec
+  courbe de solde cumulé.
+- **Analyse par catégorie et par contrepartie**, export Excel de la
+  sélection filtrée.
+- **Mode démonstration** intégré, avec 212 transactions entièrement
+  fictives sur 12 mois, pour tester sans données réelles.
+
+## Confidentialité
+
+Aucune donnée d'entreprise réelle dans ce dépôt. Les règles de
+catégorisation sont génériques et les données de démonstration sont
+fictives. L'application traite le fichier importé dans la session de
+l'utilisateur, sans envoi à un service tiers.
+
+## Lancer en local
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Puis cliquez sur « Lancer la démonstration » ou importez votre export.
+
+## Tests
+
+```bash
+pip install pytest
+pytest tests -q
+```
+
+La logique métier (catégorisation, nettoyage, indicateurs, flux
+mensuels) est isolée dans [`core.py`](core.py) et testée
+indépendamment de l'interface.
+
+## Structure
+
+| Fichier | Rôle |
+|---|---|
+| `app.py` | Interface Streamlit |
+| `core.py` | Logique métier testable |
+| `rules.json` | Règles de catégorisation modifiables |
+| `data/demo_transactions.csv` | Données fictives de démonstration |
+| `tests/test_core.py` | Tests unitaires |
+
+## Pistes d'évolution
+
+- Rapprochement avec les factures clients et suivi des impayés
+- Prévision de trésorerie à 30/60/90 jours
+- Alertes sur les charges récurrentes en hausse
+- Import multi-comptes et consolidation
+
+---
+
+Projet personnel de Youssef Azaiez — gestion administrative et
+financière, back-office et systèmes d'information.

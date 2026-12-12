@@ -1,0 +1,38 @@
+import pandas as pd
+import pytest
+
+from core import by_category, categorize, kpis, monthly_cashflow, preprocess
+
+
+def sample():
+    return pd.DataFrame({
+        "Nom de la contrepartie": ["Client Alpha", "URSSAF", "EDF", "Fournisseur X"],
+        "Montant total (TTC)": [10000, -3000, -200, -1500],
+        "Date": ["2026-01-05", "2026-01-15", "2026-02-02", "2026-02-10"],
+    })
+
+
+def test_categorize_keywords():
+    assert categorize("URSSAF Ile-de-France", -100) == "Salaires et charges sociales"
+    assert categorize("Client Alpha", 5000) == "Encaissements clients"
+    assert categorize("Inconnu", -50) == "Fournisseurs et autres charges"
+
+
+def test_preprocess_and_kpis():
+    df = preprocess(sample())
+    assert list(df.columns) == ["counterparty", "amount", "date", "category"]
+    k = kpis(df)
+    assert k == {"received": 10000.0, "spent": -4700.0, "net": 5300.0, "count": 4}
+
+
+def test_monthly_and_category():
+    df = preprocess(sample())
+    monthly = monthly_cashflow(df)
+    assert monthly["solde_cumule"].iloc[-1] == 5300.0
+    cats = by_category(df)
+    assert cats.iloc[0]["category"] == "Encaissements clients"
+
+
+def test_missing_column():
+    with pytest.raises(KeyError):
+        preprocess(pd.DataFrame({"a": [1]}))

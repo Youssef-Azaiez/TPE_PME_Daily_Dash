@@ -1,0 +1,213 @@
+Date,Nom de la contrepartie,Montant total (TTC)
+2026-01-01,Orange Business,-161.76
+2026-01-03,Client Alpha SARL,22314.11
+2026-01-03,Client Delta BTP,8061.3
+2026-01-04,SNCF Voyageurs,-214.31
+2026-01-06,TotalEnergies Carte Pro,-678.5
+2026-01-07,Client Bravo SAS,22202.37
+2026-01-07,DGFIP TVA,-6399.13
+2026-01-07,URSSAF Ile-de-France,-9024.98
+2026-01-08,SCI Les Lilas - Loyer bureau,-2417.34
+2026-01-09,EDF Entreprises,-430.65
+2026-01-09,Fournisseur Materiaux Nord,-8153.96
+2026-01-11,AXA Assurance RC Pro,-843.06
+2026-01-11,Frais bancaires,-57.58
+2026-01-13,Amazon Business,-380.06
+2026-01-20,Client Charlie,7912.65
+2026-01-22,Client Echo Immobilier,6583.79
+2026-01-23,Salaires personnel,-19253.5
+2026-01-24,Restaurant Le Comptoir,-212.27
+2026-01-28,Sous-traitant Prestation Martin,-3493.38
+2026-02-02,Restaurant Le Comptoir,-195.34
+2026-02-02,SNCF Voyageurs,-203.72
+2026-02-04,Client Charlie,20547.79
+2026-02-05,Client Delta BTP,24816.99
+2026-02-06,SCI Les Lilas - Loyer bureau,-2350.95
+2026-02-07,EDF Entreprises,-412.13
+2026-02-08,Sous-traitant Prestation Martin,-3922.61
+2026-02-13,URSSAF Ile-de-France,-7767.78
+2026-02-14,Client Bravo SAS,18701.75
+2026-02-15,Frais bancaires,-63.88
+2026-02-20,Client Alpha SARL,12449.92
+2026-02-21,AXA Assurance RC Pro,-809.81
+2026-02-21,Amazon Business,-469.07
+2026-02-21,Salaires personnel,-21125.87
+2026-02-21,TotalEnergies Carte Pro,-542.49
+2026-02-23,Orange Business,-170.79
+2026-02-24,DGFIP TVA,-5052.69
+2026-02-27,Fournisseur Materiaux Nord,-8056.15
+2026-03-03,DGFIP TVA,-6018.43
+2026-03-03,Fournisseur Materiaux Nord,-7089.61
+2026-03-05,AXA Assurance RC Pro,-915.22
+2026-03-05,Client Alpha SARL,10641.62
+2026-03-09,EDF Entreprises,-422.35
+2026-03-09,Salaires personnel,-16629.11
+2026-03-13,TotalEnergies Carte Pro,-605.55
+2026-03-14,Orange Business,-168.81
+2026-03-17,SNCF Voyageurs,-168.84
+2026-03-20,Restaurant Le Comptoir,-251.71
+2026-03-21,Amazon Business,-389.58
+2026-03-21,URSSAF Ile-de-France,-8286.9
+2026-03-22,Sous-traitant Prestation Martin,-3591.92
+2026-03-23,Client Delta BTP,16983.09
+2026-03-24,SCI Les Lilas - Loyer bureau,-2511.55
+2026-03-28,Frais bancaires,-57.74
+2026-04-01,DGFIP TVA,-5722.01
+2026-04-03,Client Alpha SARL,20966.24
+2026-04-03,SNCF Voyageurs,-199.11
+2026-04-04,Salaires personnel,-21361.61
+2026-04-05,Orange Business,-142.23
+2026-04-06,TotalEnergies Carte Pro,-644.05
+2026-04-08,Fournisseur Materiaux Nord,-6265.97
+2026-04-10,SCI Les Lilas - Loyer bureau,-2747.0
+2026-04-11,Client Echo Immobilier,27381.54
+2026-04-12,Amazon Business,-497.75
+2026-04-13,Client Charlie,8454.15
+2026-04-16,Frais bancaires,-55.69
+2026-04-17,Client Delta BTP,6071.4
+2026-04-17,EDF Entreprises,-403.99
+2026-04-19,Restaurant Le Comptoir,-248.1
+2026-04-20,Client Bravo SAS,22519.31
+2026-04-25,AXA Assurance RC Pro,-1043.84
+2026-04-25,URSSAF Ile-de-France,-7482.73
+2026-04-27,Sous-traitant Prestation Martin,-4076.54
+2026-05-02,Restaurant Le Comptoir,-241.68
+2026-05-03,SNCF Voyageurs,-185.39
+2026-05-07,Client Charlie,8824.61
+2026-05-07,SCI Les Lilas - Loyer bureau,-2638.88
+2026-05-07,URSSAF Ile-de-France,-9635.98
+2026-05-08,AXA Assurance RC Pro,-826.49
+2026-05-08,Amazon Business,-366.58
+2026-05-08,Fournisseur Materiaux Nord,-6289.85
+2026-05-11,DGFIP TVA,-4629.75
+2026-05-13,EDF Entreprises,-455.35
+2026-05-17,TotalEnergies Carte Pro,-624.97
+2026-05-18,Frais bancaires,-60.49
+2026-05-20,Client Delta BTP,9632.79
+2026-05-21,Orange Business,-142.2
+2026-05-22,Client Echo Immobilier,15309.03
+2026-05-23,Sous-traitant Prestation Martin,-3855.19
+2026-05-25,Salaires personnel,-20451.3
+2026-06-03,Amazon Business,-432.19
+2026-06-03,SNCF Voyageurs,-211.36
+2026-06-04,Fournisseur Materiaux Nord,-6247.48
+2026-06-04,SCI Les Lilas - Loyer bureau,-2090.91
+2026-06-06,Client Delta BTP,20497.62
+2026-06-06,DGFIP TVA,-5116.45
+2026-06-07,TotalEnergies Carte Pro,-568.28
+2026-06-08,Frais bancaires,-75.14
+2026-06-15,AXA Assurance RC Pro,-800.17
+2026-06-16,Client Echo Immobilier,16274.54
+2026-06-18,Client Alpha SARL,10713.21
+2026-06-18,Client Charlie,23764.93
+2026-06-18,Restaurant Le Comptoir,-239.95
+2026-06-21,Client Bravo SAS,18676.66
+2026-06-21,Salaires personnel,-22097.47
+2026-06-24,EDF Entreprises,-368.13
+2026-06-24,URSSAF Ile-de-France,-7125.47
+2026-06-28,Orange Business,-128.8
+2026-06-28,Sous-traitant Prestation Martin,-4138.52
+2026-07-02,DGFIP TVA,-5684.65
+2026-07-02,Restaurant Le Comptoir,-249.12
+2026-07-03,Client Echo Immobilier,27676.79
+2026-07-03,SNCF Voyageurs,-206.63
+2026-07-09,URSSAF Ile-de-France,-9629.11
+2026-07-10,AXA Assurance RC Pro,-824.31
+2026-07-11,Amazon Business,-374.1
+2026-07-14,SCI Les Lilas - Loyer bureau,-2625.14
+2026-07-16,TotalEnergies Carte Pro,-560.59
+2026-07-18,Client Bravo SAS,16589.89
+2026-07-18,Frais bancaires,-56.64
+2026-07-18,Orange Business,-156.84
+2026-07-19,Sous-traitant Prestation Martin,-3660.75
+2026-07-24,EDF Entreprises,-455.39
+2026-07-26,Salaires personnel,-18671.18
+2026-07-28,Fournisseur Materiaux Nord,-7458.44
+2026-08-03,Sous-traitant Prestation Martin,-4167.88
+2026-08-03,TotalEnergies Carte Pro,-529.02
+2026-08-04,DGFIP TVA,-4728.46
+2026-08-05,Amazon Business,-505.96
+2026-08-05,Client Alpha SARL,20854.68
+2026-08-06,Client Bravo SAS,26715.11
+2026-08-07,Frais bancaires,-66.76
+2026-08-07,URSSAF Ile-de-France,-8892.11
+2026-08-11,Orange Business,-170.4
+2026-08-11,Salaires personnel,-17270.49
+2026-08-12,Fournisseur Materiaux Nord,-6838.17
+2026-08-13,Client Echo Immobilier,26563.54
+2026-08-13,SCI Les Lilas - Loyer bureau,-2149.94
+2026-08-15,Restaurant Le Comptoir,-239.78
+2026-08-16,Client Delta BTP,20462.21
+2026-08-20,AXA Assurance RC Pro,-1067.52
+2026-08-21,Client Charlie,19079.42
+2026-08-21,EDF Entreprises,-362.9
+2026-08-23,SNCF Voyageurs,-172.06
+2026-09-04,Salaires personnel,-20532.15
+2026-09-05,SCI Les Lilas - Loyer bureau,-2268.77
+2026-09-06,Restaurant Le Comptoir,-232.98
+2026-09-09,Amazon Business,-372.14
+2026-09-09,URSSAF Ile-de-France,-7301.28
+2026-09-11,Orange Business,-133.58
+2026-09-11,Sous-traitant Prestation Martin,-4031.61
+2026-09-17,AXA Assurance RC Pro,-908.68
+2026-09-18,SNCF Voyageurs,-197.46
+2026-09-20,EDF Entreprises,-351.01
+2026-09-21,Fournisseur Materiaux Nord,-8589.09
+2026-09-21,Frais bancaires,-64.89
+2026-09-21,TotalEnergies Carte Pro,-712.08
+2026-09-24,Client Charlie,23976.29
+2026-09-24,Client Delta BTP,8278.9
+2026-09-28,DGFIP TVA,-4686.01
+2026-10-02,SCI Les Lilas - Loyer bureau,-2795.1
+2026-10-06,Client Alpha SARL,7655.36
+2026-10-07,Client Echo Immobilier,6920.23
+2026-10-07,EDF Entreprises,-413.71
+2026-10-08,Frais bancaires,-74.92
+2026-10-12,URSSAF Ile-de-France,-9550.08
+2026-10-14,Client Delta BTP,18815.21
+2026-10-14,Sous-traitant Prestation Martin,-3091.23
+2026-10-20,DGFIP TVA,-6006.51
+2026-10-22,Orange Business,-128.47
+2026-10-24,Fournisseur Materiaux Nord,-8449.71
+2026-10-25,TotalEnergies Carte Pro,-648.49
+2026-10-26,Amazon Business,-487.52
+2026-10-26,Restaurant Le Comptoir,-246.91
+2026-10-26,SNCF Voyageurs,-195.2
+2026-10-26,Salaires personnel,-22019.97
+2026-10-28,AXA Assurance RC Pro,-883.09
+2026-11-01,Frais bancaires,-57.87
+2026-11-01,Salaires personnel,-19998.71
+2026-11-06,Client Bravo SAS,14415.92
+2026-11-09,Amazon Business,-392.37
+2026-11-09,Sous-traitant Prestation Martin,-3108.2
+2026-11-10,Client Alpha SARL,11869.73
+2026-11-12,Client Echo Immobilier,24051.8
+2026-11-13,SCI Les Lilas - Loyer bureau,-2315.74
+2026-11-14,SNCF Voyageurs,-191.19
+2026-11-18,Client Charlie,10893.54
+2026-11-18,DGFIP TVA,-5215.87
+2026-11-20,Fournisseur Materiaux Nord,-7215.1
+2026-11-21,TotalEnergies Carte Pro,-637.54
+2026-11-22,AXA Assurance RC Pro,-1062.13
+2026-11-24,Restaurant Le Comptoir,-236.3
+2026-11-25,Orange Business,-137.42
+2026-11-28,EDF Entreprises,-332.23
+2026-11-28,URSSAF Ile-de-France,-7623.2
+2026-12-03,URSSAF Ile-de-France,-9693.27
+2026-12-04,Client Bravo SAS,21593.28
+2026-12-05,DGFIP TVA,-4952.58
+2026-12-06,Sous-traitant Prestation Martin,-3835.55
+2026-12-09,Client Echo Immobilier,14012.87
+2026-12-10,Fournisseur Materiaux Nord,-7143.31
+2026-12-10,SNCF Voyageurs,-166.24
+2026-12-11,Salaires personnel,-19759.93
+2026-12-14,TotalEnergies Carte Pro,-597.78
+2026-12-15,Client Alpha SARL,25789.1
+2026-12-17,Orange Business,-138.95
+2026-12-20,Client Charlie,21110.86
+2026-12-22,Amazon Business,-478.09
+2026-12-22,Frais bancaires,-76.64
+2026-12-22,SCI Les Lilas - Loyer bureau,-2752.33
+2026-12-23,AXA Assurance RC Pro,-848.6
+2026-12-24,EDF Entreprises,-442.71
+2026-12-27,Restaurant Le Comptoir,-178.53

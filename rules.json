@@ -1,0 +1,12 @@
+{
+  "Salaires et charges sociales": ["salaire", "paie", "urssaf", "cotisation", "retraite", "prevoyance", "mutuelle"],
+  "Impôts et taxes": ["dgfip", "impot", "tva", "tresor public", "taxe"],
+  "Loyer et charges locatives": ["loyer", "bail", "sci ", "charges locatives"],
+  "Transport et carburant": ["totalenergies", "esso", "shell", "sncf", "ratp", "sanef", "autoroute", "bolt", "uber"],
+  "Frais bancaires": ["frais bancaires", "commission", "agios", "frais de tenue"],
+  "Assurances": ["assurance", "axa", "maif", "allianz", "generali"],
+  "Énergie et télécoms": ["edf", "engie", "orange", "free", "sfr", "bouygues"],
+  "Fournitures et bureau": ["amazon", "fnac", "bureau vallee", "lyreco", "nespresso"],
+  "Restauration": ["restaurant", "brasserie", "bistro", "cafe", "burger", "boulangerie"],
+  "Sous-traitance": ["sous-traitant", "prestation", "honoraires"]
+}
