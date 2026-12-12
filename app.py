@@ -9,8 +9,9 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from core import (anomalies, by_category, forecast, kpis, load_rules,
-                  monthly_cashflow, preprocess, recurring_charges, top_counterparties)
+from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
+                  merge_accounts, monthly_cashflow, overdue_summary, preprocess,
+                  preprocess_invoices, recurring_charges, top_counterparties)
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide")
 st.title("💰 Dashboard de trésorerie PME")
@@ -24,24 +25,41 @@ rules = load_rules()
 
 with st.sidebar:
     st.header("📂 Données")
-    uploaded = st.file_uploader("Export bancaire (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"])
+    uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"],
+                                accept_multiple_files=True)
+    invoices_file = st.file_uploader("Factures clients (optionnel, pour les impayés)",
+                                     type=["xlsx", "xls", "csv"])
     demo = st.button("▶️ Lancer la démonstration (données fictives)", use_container_width=True)
     st.markdown(
         "**Colonnes attendues** : contrepartie, montant, date. "
         "Les exports Qonto et la plupart des banques sont reconnus automatiquement."
     )
 
+def read_table(file):
+    return pd.read_csv(file, sep=None, engine="python") if file.name.endswith(".csv") else pd.read_excel(file)
+
+
 df = None
-if uploaded is not None:
+invoices = None
+if uploaded:
     try:
-        raw = pd.read_csv(uploaded, sep=None, engine="python") if uploaded.name.endswith(".csv") else pd.read_excel(uploaded)
-        df = preprocess(raw, rules)
+        frames = {f.name.rsplit(".", 1)[0]: read_table(f) for f in uploaded}
+        df = merge_accounts(frames, rules) if len(frames) > 1 else preprocess(next(iter(frames.values())), rules)
+        if len(frames) > 1:
+            st.info(f"{len(frames)} comptes consolidés : {', '.join(frames)}")
     except Exception as e:  # noqa: BLE001
         st.error(f"Erreur de lecture du fichier : {e}")
 elif demo or st.session_state.get("demo"):
     st.session_state["demo"] = True
     df = preprocess(pd.read_csv("data/demo_transactions.csv"), rules)
+    invoices = preprocess_invoices(pd.read_csv("data/demo_invoices.csv"))
     st.info("Démonstration avec des données 100 % fictives, générées pour l'exemple.")
+
+if invoices_file is not None:
+    try:
+        invoices = preprocess_invoices(read_table(invoices_file))
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Erreur de lecture des factures : {e}")
 
 if df is None:
     st.info("💡 Chargez votre export bancaire ou lancez la démonstration pour commencer.")
@@ -66,8 +84,8 @@ c2.metric("Total décaissé", f"{abs(k['spent']):,.0f} €")
 c3.metric("Solde net de la période", f"{k['net']:,.0f} €")
 c4.metric("Opérations", k["count"])
 
-tab_flux, tab_cat, tab_top, tab_prev, tab_data = st.tabs(
-    ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties", "🔮 Prévision et alertes", "📋 Transactions"]
+tab_flux, tab_cat, tab_top, tab_prev, tab_imp, tab_data = st.tabs(
+    ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties", "🔮 Prévision et alertes", "⏰ Impayés", "📋 Transactions"]
 )
 
 with tab_flux:
@@ -101,7 +119,7 @@ with tab_top:
 with tab_prev:
     st.subheader("Prévision de trésorerie")
     st.caption("Projection simple à partir du flux net moyen des 3 derniers mois de la sélection.")
-    st.dataframe(forecast(filtered), use_container_width=True)
+    st.dataframe(forecast_with_schedule(filtered, invoices), use_container_width=True)
     st.subheader("Charges récurrentes")
     st.caption("Charges présentes sur au moins 3 mois, avec l'écart du dernier mois par rapport à la moyenne.")
     rec = recurring_charges(filtered)
@@ -110,6 +128,21 @@ with tab_prev:
     st.caption("Montants supérieurs à 3 fois la médiane de leur catégorie, à vérifier.")
     an = anomalies(filtered)
     st.dataframe(an, use_container_width=True) if not an.empty else st.success("Aucune opération inhabituelle détectée.")
+
+with tab_imp:
+    if invoices is None:
+        st.info("Chargez un fichier de factures clients (client, montant TTC, date d'échéance, statut) "
+                "dans la barre latérale pour suivre les impayés, ou lancez la démonstration.")
+    else:
+        summary = overdue_summary(invoices)
+        i1, i2, i3 = st.columns(3)
+        i1.metric("Factures impayées", summary["overdue_count"])
+        i2.metric("Montant impayé", f"{summary['overdue_amount']:,.0f} €")
+        i3.metric("À encaisser sous 30 jours", f"{summary['upcoming_30d_amount']:,.0f} €")
+        st.subheader("Impayés par client")
+        st.dataframe(summary["by_client"], use_container_width=True)
+        st.subheader("Factures en retard, de la plus ancienne à la plus récente")
+        st.dataframe(summary["overdue"], use_container_width=True)
 
 with tab_data:
     st.dataframe(filtered.sort_values("date", ascending=False), use_container_width=True)

@@ -168,3 +168,92 @@ def anomalies(df: pd.DataFrame, factor: float = 3.0) -> pd.DataFrame:
     out["mediane_categorie"] = medians
     flagged = out[(out["amount"].abs() > factor * medians) & (medians > 0)]
     return flagged.sort_values("amount", key=lambda s: s.abs(), ascending=False)
+
+
+INVOICE_ALIASES = {
+    "client": ["client", "nom du client", "contrepartie"],
+    "amount": ["montant ttc", "montant", "montant total (ttc)"],
+    "due_date": ["date d'echeance", "echeance", "date echeance", "due date"],
+    "invoice": ["numero", "numero de facture", "facture", "reference"],
+    "status": ["statut", "etat", "status"],
+}
+
+
+def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+    mapping = {}
+    for target, aliases in INVOICE_ALIASES.items():
+        col = _find_column(df, aliases)
+        if col is not None:
+            mapping[col] = target
+    for required in ("client", "amount", "due_date"):
+        if required not in mapping.values():
+            raise KeyError(f"Colonne facture introuvable : {required}")
+    df = df.rename(columns=mapping)
+    keep = [c for c in INVOICE_ALIASES if c in df.columns]
+    df = df[keep].copy()
+    df["amount"] = pd.to_numeric(
+        df["amount"].astype(str).str.replace(" ", "").str.replace(",", "."), errors="coerce")
+    parsed = pd.to_datetime(df["due_date"], errors="coerce")
+    if parsed.isna().mean() > 0.5:
+        parsed = pd.to_datetime(df["due_date"], errors="coerce", dayfirst=True)
+    df["due_date"] = parsed
+    if "status" not in df.columns:
+        df["status"] = "à payer"
+    if "invoice" not in df.columns:
+        df["invoice"] = ""
+    df = df.dropna(subset=["amount", "due_date"])
+    paid = df["status"].astype(str).map(normalize).str.contains(r"payee|reglee|encaissee|soldee|^paye$|^regle$")
+    return df[~paid].reset_index(drop=True)
+
+
+def overdue_summary(invoices: pd.DataFrame, today=None) -> dict:
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    inv = invoices.copy()
+    inv["days_late"] = (today - inv["due_date"]).dt.days
+    overdue = inv[inv["days_late"] > 0]
+    upcoming = inv[(inv["days_late"] <= 0) & (inv["days_late"] >= -30)]
+    return {
+        "overdue_count": len(overdue),
+        "overdue_amount": round(float(overdue["amount"].sum()), 2),
+        "upcoming_30d_amount": round(float(upcoming["amount"].sum()), 2),
+        "by_client": (overdue.groupby("client")["amount"].agg(total="sum", factures="count")
+                      .reset_index().sort_values("total", ascending=False)),
+        "overdue": overdue.sort_values("days_late", ascending=False),
+    }
+
+
+def forecast_with_schedule(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
+                           horizons=(30, 60, 90), today=None) -> pd.DataFrame:
+    """Prévision intégrant les factures clients à échoir (encaissements attendus)."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    base = forecast(df, horizons)
+    current = float(df["amount"].sum())
+    avg_net = float(base["flux_net_mensuel_moyen"].iloc[0]) if len(base) else 0.0
+    rows = []
+    for h in horizons:
+        expected = 0.0
+        if invoices is not None and len(invoices):
+            window = invoices[(invoices["due_date"] > today) &
+                              (invoices["due_date"] <= today + pd.Timedelta(days=h))]
+            expected = float(window["amount"].sum())
+        rows.append({
+            "horizon_jours": h,
+            "flux_net_mensuel_moyen": round(avg_net, 2),
+            "encaissements_attendus": round(expected, 2),
+            "solde_projete": round(current + avg_net * h / 30 + expected, 2),
+        })
+    return pd.DataFrame(rows)
+
+
+def merge_accounts(frames: dict[str, pd.DataFrame], rules: dict | None = None) -> pd.DataFrame:
+    """Consolide plusieurs exports bancaires (multi-comptes)."""
+    parts = []
+    for account, raw in frames.items():
+        part = preprocess(raw, rules)
+        part["account"] = account
+        parts.append(part)
+    if not parts:
+        raise ValueError("Aucun compte à consolider")
+    return pd.concat(parts, ignore_index=True).sort_values("date").reset_index(drop=True)

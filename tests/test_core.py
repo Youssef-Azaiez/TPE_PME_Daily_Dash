@@ -53,3 +53,27 @@ def test_recurring_forecast_anomalies():
     assert fc["solde_projete"].is_monotonic_increasing
     an = anomalies(df)
     assert 90000 in set(an["amount"])
+
+
+def test_invoices_overdue_and_forecast_schedule():
+    from core import forecast_with_schedule, overdue_summary, preprocess_invoices
+    inv = preprocess_invoices(pd.DataFrame({
+        "Client": ["Alpha", "Alpha", "Bravo", "Charlie"],
+        "Montant TTC": [5000, 3000, 7000, 9000],
+        "Date d'échéance": ["2026-11-01", "2026-12-01", "2027-01-05", "2026-10-01"],
+        "Statut": ["à payer", "à payer", "à payer", "payée"],
+    }))
+    assert len(inv) == 3  # la facture payée est exclue
+    summary = overdue_summary(inv, today="2026-12-12")
+    assert summary["overdue_count"] == 2
+    assert summary["overdue_amount"] == 8000
+    df = preprocess(sample())
+    fc = forecast_with_schedule(df, inv, today="2026-12-12")
+    assert fc.loc[fc["horizon_jours"] == 30, "encaissements_attendus"].iloc[0] == 7000
+
+
+def test_merge_accounts():
+    from core import merge_accounts
+    merged = merge_accounts({"Compte principal": sample(), "Compte épargne": sample()})
+    assert len(merged) == 8
+    assert set(merged["account"]) == {"Compte principal", "Compte épargne"}

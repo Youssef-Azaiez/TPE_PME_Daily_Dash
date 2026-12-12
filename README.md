@@ -31,6 +31,12 @@ dans Excel chaque mois.
   dernier mois par rapport à la moyenne mensuelle.
 - **Opérations inhabituelles** signalées (montant supérieur à 3 fois
   la médiane de leur catégorie).
+- **Suivi des impayés** : import des factures clients, montant en
+  retard, impayés par client, échéances des 30 prochains jours.
+- **Prévision intégrant les échéances connues** : les factures à
+  échoir s'ajoutent au flux moyen projeté.
+- **Multi-comptes** : consolidation de plusieurs exports bancaires
+  en une seule vue.
 - **Mode démonstration** intégré, avec 212 transactions entièrement
   fictives sur 12 mois, pour tester sans données réelles.
 
