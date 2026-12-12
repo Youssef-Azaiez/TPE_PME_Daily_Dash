@@ -55,7 +55,8 @@ def show(frame):
         if pd.api.types.is_datetime64_any_dtype(out[col]):
             out[col] = out[col].dt.strftime("%d/%m/%Y")
         elif pd.api.types.is_float_dtype(out[col]):
-            out[col] = out[col].round(2)
+            out[col] = out[col].map(
+                lambda v: f"{v:,.2f}".replace(",", " ").replace(".", ",") if pd.notna(v) else "")
     out = out.rename(columns=LABELS)
     st.dataframe(out, use_container_width=True, hide_index=True)
 
@@ -270,11 +271,17 @@ if tab_prev is not None:
     st.subheader("Charges récurrentes")
     st.caption("Charges présentes sur au moins 3 mois, avec l'écart du dernier mois par rapport à la moyenne.")
     rec = recurring_charges(filtered)
-    show(rec) if not rec.empty else st.info("Aucune charge récurrente détectée.")
+    if not rec.empty:
+        show(rec)
+    else:
+        st.info("Aucune charge récurrente détectée.")
     st.subheader("Opérations inhabituelles")
     st.caption("Montants supérieurs à 3 fois la médiane de leur catégorie, à vérifier.")
     an = anomalies(filtered)
-    show(an) if not an.empty else st.success("Aucune opération inhabituelle détectée.")
+    if not an.empty:
+        show(an)
+    else:
+        st.success("Aucune opération inhabituelle détectée.")
 
 if tab_imp is not None:
   with tab_imp:
