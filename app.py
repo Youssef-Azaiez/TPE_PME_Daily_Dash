@@ -12,11 +12,14 @@ import streamlit as st
 
 from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_action,
                   register_attempt, session_expired)
+from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS,
+                           DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS)
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
-                  all_reminders, chantier_analysis, collection_plan, detect_columns,
+                  CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, all_reminders, caution_alerts,
+                  chantier_analysis, collection_plan, detect_columns, document_completeness,
                   executive_summary, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
-                  contract_alerts, preprocess_chantiers, validate_employees, weekly_forecast,
+                  contract_alerts, preprocess_chantiers, purchase_summary, validate_employees, weekly_forecast,
                   weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
@@ -53,6 +56,11 @@ LABELS = {
     "salaire_brut": "Salaire brut (€)", "salaire_net": "Salaire net (€)",
     "date_audit": "Date", "heure_exacte": "Heure exacte", "utilisateur": "Utilisateur",
     "role": "Rôle", "action": "Action", "detail": "Détail",
+    "entite": "Entité", "documents_presents": "Documents présents",
+    "documents_requis": "Documents requis", "completude_pct": "Complétude (%)",
+    "manquants": "Documents manquants", "type": "Type", "statut_caution": "Statut",
+    "commande": "Commandé (€)", "livre": "Livré (€)", "facture_achat": "Facturé (€)",
+    "paye": "Payé (€)", "reste_a_payer": "Reste à payer (€)",
     "montant_du": "Montant dû (€)", "retard_max_jours": "Retard max (jours)",
     "niveau_relance": "Niveau", "prochaine_action": "Prochaine action",
     "chantier": "Chantier", "marche": "Marché (€)", "facture_ch": "Facturé (€)",
@@ -475,6 +483,9 @@ if tab_sal is not None:
                 tooltip=["poste:N", alt.Tooltip("salaire_brut:Q", format=",.0f")])
             st.altair_chart(payroll_pie.properties(height=340, title="Masse salariale brute par poste"),
                             use_container_width=True)
+            st.subheader("📁 Dossiers salariés : complétude documentaire")
+            st.caption("Contrat signé, pièce d'identité, RIB, Carte Vitale, visite médicale, formation sécurité.")
+            show(document_completeness(DEMO_SALARIE_DOCS, SALARIE_DOCS))
             st.caption("L'historique complet des actions est dans l'onglet 🕘 Historique.")
             st.subheader("Effectif (données sensibles masquées)")
             display = employees.copy()
@@ -507,6 +518,17 @@ if tab_ch is not None:
                 tooltip=["chantier:N", "part:N", alt.Tooltip("montant:Q", format=",.0f")])
             st.altair_chart(stacked.properties(height=340, title="Avancement de facturation par chantier"),
                             use_container_width=True)
+            st.subheader("📁 Dossiers chantiers : complétude documentaire")
+            st.caption("Marché signé, ordre de service, assurance, plan de prévention, caution, PV de réception, DGD.")
+            show(document_completeness(DEMO_CHANTIER_DOCS, CHANTIER_DOCS))
+            st.subheader("🔒 Cautions et retenues de garantie")
+            show(caution_alerts(DEMO_CAUTIONS).rename(columns={"statut": "statut_caution"}))
+            st.subheader("🛒 Achats par chantier")
+            show(purchase_summary(DEMO_ACHATS).rename(columns={"facture": "facture_achat"}))
+            st.subheader("👷 Sous-traitants : documents à valider")
+            st.caption("Kbis, URSSAF, assurance décennale, contrat, agrément, attestation de vigilance. "
+                       "Un dossier incomplet = risque juridique et de paiement direct.")
+            show(document_completeness(DEMO_SOUS_TRAITANTS, SOUS_TRAITANT_DOCS))
             show(analysis.rename(columns={"facture": "facture_ch"})[["chantier", "tresorerie_bloquee",
                  "reste_a_facturer", "reste_a_encaisser", "client", "marche", "facture_ch",
                  "encaisse", "retenue", "avancement", "pct_facture"]])

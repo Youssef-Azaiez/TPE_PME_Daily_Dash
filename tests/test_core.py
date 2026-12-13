@@ -234,3 +234,22 @@ def test_audit_log_per_user():
     admin_history = audit_for_user(audit, "admin")
     assert [e["action"] for e in admin_history] == ["Export Excel", "Connexion"]
     assert audit_for_user(audit, "user")[0]["detail"] == "releve.xlsx"
+
+
+def test_document_completeness_cautions_purchases():
+    from core import (CHANTIER_DOCS, caution_alerts, document_completeness,
+                      purchase_summary)
+    rows = [{"entite": "A", "documents": {d: True for d in CHANTIER_DOCS}},
+            {"entite": "B", "documents": {"Marché signé": True}}]
+    comp = document_completeness(rows, CHANTIER_DOCS)
+    assert comp.iloc[0]["entite"] == "B" and comp.iloc[0]["completude_pct"] < 100
+    assert comp.iloc[1]["manquants"] == "Dossier complet"
+    alerts = caution_alerts(
+        [{"chantier": "A", "montant": 1000, "echeance": "2026-12-20"},
+         {"chantier": "B", "montant": 2000, "echeance": "2026-11-01"}], today="2026-12-13")
+    assert "Expire dans 7 jours" in alerts["statut"].iloc[1]
+    assert "Expirée" in alerts["statut"].iloc[0]
+    purchases = purchase_summary([
+        {"chantier": "A", "statut": "facture", "montant": 10000},
+        {"chantier": "A", "statut": "paye", "montant": 7000}])
+    assert purchases.iloc[0]["reste_a_payer"] == 3000

@@ -690,3 +690,63 @@ def detect_columns(df: pd.DataFrame) -> dict:
         if col is not None:
             report[target] = col
     return report
+
+
+# --- Pilotage assistant de direction : chantiers, documents, sous-traitants ---
+
+CHANTIER_DOCS = ["Marché signé", "Ordre de service", "Attestation d'assurance",
+                 "Plan de prévention", "Caution", "PV de réception", "DGD"]
+SOUS_TRAITANT_DOCS = ["Kbis", "Attestation URSSAF", "Attestation assurance décennale",
+                      "Contrat de sous-traitance", "Agrément du maître d'ouvrage",
+                      "Attestation de vigilance"]
+SALARIE_DOCS = ["Contrat signé", "Pièce d'identité", "RIB", "Carte Vitale",
+                "Visite médicale", "Attestation de formation sécurité"]
+
+
+def document_completeness(rows: list[dict], required: list[str]) -> pd.DataFrame:
+    """Taux de complétude documentaire par entité (chantier, sous-traitant, salarié).
+
+    Chaque ligne : {"entite": nom, "documents": {doc: True/False}}.
+    """
+    out = []
+    for row in rows:
+        docs = row.get("documents", {})
+        present = [d for d in required if docs.get(d)]
+        missing = [d for d in required if not docs.get(d)]
+        out.append({"entite": row["entite"], "documents_presents": len(present),
+                    "documents_requis": len(required),
+                    "completude_pct": round(len(present) / len(required) * 100) if required else 100,
+                    "manquants": ", ".join(missing) if missing else "Dossier complet"})
+    return pd.DataFrame(out).sort_values("completude_pct").reset_index(drop=True)
+
+
+def caution_alerts(cautions: list[dict], today=None, within_days: int = 60) -> pd.DataFrame:
+    """Cautions arrivant à échéance ou expirées, à renouveler ou à libérer."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    rows = []
+    for c in cautions:
+        expiry = pd.Timestamp(c["echeance"])
+        days = (expiry - today).days
+        if days < 0:
+            statut = f"Expirée depuis {-days} jours"
+        elif days <= within_days:
+            statut = f"Expire dans {days} jours"
+        else:
+            statut = "En cours"
+        rows.append({"chantier": c["chantier"], "type": c.get("type", "Caution"),
+                     "montant": c["montant"], "echeance": expiry, "statut": statut})
+    return pd.DataFrame(rows).sort_values("echeance").reset_index(drop=True)
+
+
+def purchase_summary(achats: list[dict]) -> pd.DataFrame:
+    """Achats par chantier et par statut (commandé, livré, facturé, payé)."""
+    if not achats:
+        return pd.DataFrame(columns=["chantier", "commande", "livre", "facture", "paye", "reste_a_payer"])
+    df = pd.DataFrame(achats)
+    pivot = df.pivot_table(index="chantier", columns="statut", values="montant",
+                           aggfunc="sum", fill_value=0).reset_index()
+    for col in ("commande", "livre", "facture", "paye"):
+        if col not in pivot.columns:
+            pivot[col] = 0
+    pivot["reste_a_payer"] = (pivot["facture"] - pivot["paye"]).round(2)
+    return pivot[["chantier", "commande", "livre", "facture", "paye", "reste_a_payer"]]
