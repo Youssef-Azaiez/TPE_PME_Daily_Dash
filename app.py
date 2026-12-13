@@ -94,7 +94,7 @@ def audit(action, detail=""):
 rules = load_rules()
 
 # --- Connexion sécurisée et droits d'accès ---
-APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
 try:
     configured_secrets = dict(st.secrets)
 except Exception:  # secrets absents en environnement local
@@ -144,42 +144,14 @@ if role and session_expired(st.session_state.get("last_activity", 0), time.time(
 elif role:
     st.session_state["last_activity"] = time.time()
 if not role:
-    st.info("🔐 Connectez-vous pour accéder au tableau de bord. Les droits dépendent du rôle : "
-            "viewer (consultation), user (+ impayés et relances), admin (+ fiches salariés).")
-    col_login, col_demo = st.columns(2)
-    with col_login:
-        st.subheader("Connexion")
-        main_user = st.text_input("Identifiant", key="main_user")
-        main_pwd = st.text_input("Mot de passe", type="password", key="main_pwd")
-        if st.button("Se connecter", type="primary", use_container_width=True):
-            attempt_state = st.session_state.get("attempts", {"failures": 0, "locked_until": 0})
-            if is_locked(attempt_state, time.time()):
-                st.error("Trop de tentatives : connexion verrouillée 5 minutes.")
-            else:
-                main_role = authenticate(users, main_user, main_pwd)
-                st.session_state["attempts"] = register_attempt(attempt_state, bool(main_role), time.time())
-                log_action(st.session_state.setdefault("audit", []),
-                           main_user.strip().lower(), main_role or "-",
-                           "Connexion réussie" if main_role else "Échec de connexion")
-                if main_role:
-                    st.session_state["role"] = main_role
-                    st.session_state["username"] = main_user.strip().lower()
-                    st.session_state["last_activity"] = time.time()
-                    st.rerun()
-                else:
-                    st.error("Identifiants incorrects.")
-    with col_demo:
-        st.subheader("Comptes de démonstration")
-        st.markdown("- **admin** / admin-demo : accès complet, fiches salariés\n"
-                    "- **user** / user-demo : trésorerie, impayés, relances\n"
-                    "- **viewer** / viewer-demo : consultation seule")
+    st.info("🔐 Connectez-vous depuis le panneau latéral pour accéder au tableau de bord.")
     st.stop()
 
 with st.sidebar:
     st.header("📂 Données")
-    uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"], accept_multiple_files=True, max_upload_size=10)
+    uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .xls, .csv)", type=["xlsx", "csv"], accept_multiple_files=True, max_upload_size=10)
     invoices_file = st.file_uploader("Factures clients (optionnel, pour les impayés)",
-                                     type=["xlsx", "xls", "csv"], max_upload_size=10)
+                                     type=["xlsx", "csv"], max_upload_size=10)
     employees_file = None
     if can(role, "salaries"):
         employees_file = st.file_uploader("Fiches salariés (admin uniquement)",
@@ -193,7 +165,7 @@ with st.sidebar:
     st.caption("Les prévisions utilisent ce solde d'ouverture + les mouvements importés. Ne saisissez pas le solde actuel si les mouvements importés le couvrent déjà.")
     st.markdown(
         "**Colonnes attendues** : contrepartie, montant, date. "
-        "Les exports Qonto et la plupart des banques sont reconnus automatiquement."
+        "Formats acceptés : CSV et XLSX. Les anciens fichiers XLS doivent être convertis."
     )
 
 def read_table(file):
@@ -221,14 +193,13 @@ if uploaded:
             base_name = file.name.rsplit(".", 1)[0]
             account_name = base_name if base_name not in frames else f"{base_name} ({index})"
             frames[account_name] = read_table(file)
-        for f in uploaded:
-            audit("Import bancaire", f"{len(uploaded)} fichier(s), {len(df) if df is not None else 0} ligne(s)")
         for name, frame in frames.items():
             detected = detect_columns(frame)
             if detected:
                 st.sidebar.caption(f"Import intelligent ({name}) : colonnes reconnues "
                                    + ", ".join(f"{k} → {v}" for k, v in detected.items()))
         df = merge_accounts(frames, rules) if len(frames) > 1 else preprocess(next(iter(frames.values())), rules)
+        audit("Import bancaire", f"{len(uploaded)} fichier(s), {len(df)} ligne(s)")
         if len(frames) > 1:
             st.info(f"{len(frames)} comptes consolidés : {', '.join(frames)}")
     except Exception as e:  # noqa: BLE001
