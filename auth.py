@@ -8,6 +8,7 @@ qu'à tester l'application avec des données fictives.
 import hashlib
 import hmac
 import os
+from datetime import datetime, timezone
 
 ROLES = {
     "admin": {"dashboard", "prevision", "impayes", "salaries", "admin"},
@@ -18,17 +19,28 @@ ROLES = {
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
     salt = salt or os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
-    return f"pbkdf2${salt.hex()}${digest.hex()}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)
+    return f"pbkdf2_sha256$600000${salt.hex()}${digest.hex()}"
 
 
 def verify_password(password: str, stored: str) -> bool:
+    """Vérifie les nouveaux hashes à 600k itérations et les anciens hashes 200k."""
     try:
-        _, salt_hex, digest_hex = stored.split("$")
-    except ValueError:
+        parts = stored.split("$")
+        if len(parts) == 4 and parts[0] == "pbkdf2_sha256":
+            iterations, salt_hex, digest_hex = int(parts[1]), parts[2], parts[3]
+        elif len(parts) == 3 and parts[0] == "pbkdf2":
+            iterations, salt_hex, digest_hex = 200_000, parts[1], parts[2]
+        else:
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(digest_hex)
+        if iterations < 100_000 or iterations > 1_000_000 or len(salt) < 16 or len(expected) != 32:
+            return False
+    except (ValueError, TypeError):
         return False
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 200_000)
-    return hmac.compare_digest(digest.hex(), digest_hex)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    return hmac.compare_digest(digest, expected)
 
 
 # Comptes de DÉMONSTRATION uniquement (données fictives).
@@ -43,17 +55,33 @@ DEMO_USERS = {
 }
 
 
-def load_users(secrets: dict | None = None) -> dict:
+def load_users(secrets: dict | None = None, environment: str | None = None) -> dict:
+    """Charge les comptes configurés. Les comptes de démo sont interdits en production."""
+    environment = (environment or os.getenv("APP_ENV", "development")).strip().lower()
     if secrets and "users" in secrets:
-        return {name: {"password_hash": cfg["password_hash"], "role": cfg.get("role", "viewer")}
-                for name, cfg in secrets["users"].items()}
+        users = {}
+        for name, cfg in secrets["users"].items():
+            role = cfg.get("role", "viewer")
+            password_hash = cfg.get("password_hash", "")
+            if role not in ROLES or not isinstance(password_hash, str) or not password_hash.startswith(("pbkdf2$", "pbkdf2_sha256$")):
+                raise ValueError(f"Configuration utilisateur invalide pour {name!r}")
+            users[name.strip().lower()] = {"password_hash": password_hash, "role": role}
+        if not users:
+            raise RuntimeError("Aucun utilisateur configuré.")
+        return users
+    if environment == "production":
+        raise RuntimeError("Configuration de production invalide : [users] doit être défini dans les secrets.")
     return DEMO_USERS
 
 
 def authenticate(users: dict, username: str, password: str) -> str | None:
     """Retourne le rôle si les identifiants sont valides, sinon None."""
     record = users.get(username.strip().lower())
-    if record and verify_password(password, record["password_hash"]):
+    if not record:
+        # Coût PBKDF2 comparable pour limiter les différences temporelles évidentes.
+        verify_password(password, DEMO_USERS["viewer"]["password_hash"])
+        return None
+    if verify_password(password, record["password_hash"]):
         return record["role"]
     return None
 
@@ -87,8 +115,6 @@ def session_expired(last_activity: float, now: float) -> bool:
 
 
 # --- Journal d'audit : historique des actions par utilisateur ---
-
-from datetime import datetime, timezone
 
 
 def log_action(audit: list, username: str, role: str, action: str, detail: str = "",

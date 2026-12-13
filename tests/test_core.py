@@ -176,7 +176,7 @@ def test_contract_alerts_and_payroll_forecast():
     alerts = contract_alerts(emp, today="2026-12-12")
     text = " ".join(alerts["alerte"])
     assert "Fin de contrat dans 19 jours" in text
-    assert "période d'essai" in text
+    assert "période" not in text
     df = preprocess(sample())
     fc = weekly_forecast_with_payroll(df, employees=emp, today="2026-12-12")
     assert (fc["paie_programmee"] < 0).sum() >= 3  # paie mensuelle sur 13 semaines
@@ -278,3 +278,83 @@ def test_office_expenses():
     office = office_expenses(df)
     assert set(office["poste"]) == {"Loyer et charges locatives", "Énergie et télécoms"}
     assert office["total"].sum() == -2780
+
+
+def test_invoice_status_exact_match_and_partial_payment():
+    from core import preprocess_invoices
+    inv = preprocess_invoices(pd.DataFrame({
+        "Client": ["Alpha", "Bravo", "Charlie", "Delta"],
+        "Montant TTC": [1000, 1000, 1000, 1000],
+        "Montant réglé": [0, 0, 250, 1000],
+        "Date d'échéance": ["2026-11-01"] * 4,
+        "Statut": ["impayée", "à payer", "partiellement payée", "payée"],
+    }))
+    assert set(inv["client"]) == {"Alpha", "Bravo", "Charlie"}
+    assert inv.loc[inv["client"] == "Charlie", "amount"].iloc[0] == 750
+
+
+def test_opening_balance_is_included_in_cash_position_and_forecast():
+    from core import health_indicators, weekly_forecast, forecast_with_schedule
+    df = preprocess(sample())
+    health = health_indicators(df, today="2026-02-15", opening_balance=20000)
+    assert health["solde"] == 25300
+    weekly = weekly_forecast(df, weeks=1, today="2026-02-15", opening_balance=20000)
+    assert weekly.iloc[0]["solde_projete"] > 20000
+    scheduled = forecast_with_schedule(df, horizons=(30,), today="2026-02-15", opening_balance=20000)
+    assert scheduled.iloc[0]["solde_projete"] >= 25300
+
+
+def test_payroll_is_not_double_counted_in_historical_outflows():
+    from core import preprocess_employees, weekly_forecast, weekly_forecast_with_payroll
+    df = preprocess(pd.DataFrame({
+        "Nom de la contrepartie": ["Client A", "Salaire", "Fournisseur"],
+        "Montant total (TTC)": [10000, -4000, -1000],
+        "Date": ["2026-12-01", "2026-12-02", "2026-12-03"],
+    }))
+    without_payroll_module = weekly_forecast(df, weeks=1, today="2026-12-10")
+    assert without_payroll_module.iloc[0]["decaissements_moyens"] < -1000
+    employees = preprocess_employees(pd.DataFrame({
+        "Nom": ["Test"], "Prénom": ["Demo"], "Salaire brut": [3000],
+    }))
+    with_payroll_module = weekly_forecast_with_payroll(
+        df, employees=employees, weeks=1, today="2026-12-10"
+    )
+    assert with_payroll_module.iloc[0]["decaissements_moyens"] > -1000
+    assert with_payroll_module.iloc[0]["paie_programmee"] == 0
+
+def test_production_auth_fails_closed_without_configured_users():
+    from auth import load_users
+    with pytest.raises(RuntimeError):
+        load_users({}, environment="production")
+
+
+def test_password_hash_validation_handles_malformed_values():
+    from auth import verify_password
+    assert not verify_password("anything", "not-a-valid-hash")
+    assert not verify_password("anything", "pbkdf2_sha256$99999999$00$00")
+
+
+def test_trial_end_alert_requires_explicit_contract_date():
+    from core import contract_alerts, preprocess_employees
+    employees = preprocess_employees(pd.DataFrame({
+        "Nom": ["Martin"], "Prénom": ["Léa"], "Salaire brut": [3200],
+        "Contrat": ["CDI"], "Date d'entrée": ["2026-11-01"],
+        "Date fin période essai": ["2026-12-20"],
+    }))
+    alerts = contract_alerts(employees, today="2026-12-12")
+    assert any("période d’essai contractuelle" in item for item in alerts["alerte"])
+
+def test_empty_operational_lists_and_zero_market_are_safe():
+    from core import admin_deadlines, caution_alerts, document_completeness, chantier_analysis, preprocess_chantiers
+    assert admin_deadlines([]).empty
+    assert caution_alerts([]).empty
+    assert document_completeness([], ["Document"]).empty
+    projects = preprocess_chantiers(pd.DataFrame({"Chantier": ["Test"], "Marché": [0], "Facturé": [0]}))
+    analysis = chantier_analysis(projects)
+    assert analysis.loc[0, "pct_facture"] == 0
+
+def test_payroll_rate_is_validated():
+    from core import payroll_summary, preprocess_employees
+    employees = preprocess_employees(pd.DataFrame({"Nom": ["Test"], "Prénom": ["Demo"], "Salaire brut": [3000]}))
+    with pytest.raises(ValueError):
+        payroll_summary(employees, charges_rate=1.5)
