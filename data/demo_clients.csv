@@ -1,0 +1,5 @@
+raison_sociale,contact,email,telephone,ville,delai_paiement_jours,statut
+Bâtiment Horizon,Claire Moreau,claire.moreau@example.test,0100000001,Amiens,45,Actif
+Résidence Les Oliviers,Karim Ben Salem,karim.bensalem@example.test,0100000002,Rennes,30,Actif
+École Jules Ferry,Sophie Martin,sophie.martin@example.test,0100000003,Pornichet,30,Actif
+Atelier du Parc,Lucas Petit,contact@example.test,0100000004,Paris,60,Prospect
