@@ -12,10 +12,11 @@ import streamlit as st
 
 from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_action,
                   register_attempt, session_expired)
-from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS,
-                           DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS)
+from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
+                           DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
-                  CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, all_reminders, caution_alerts,
+                  CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
+                  caution_alerts, validation_queue,
                   chantier_analysis, collection_plan, detect_columns, document_completeness,
                   executive_summary, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
@@ -56,6 +57,10 @@ LABELS = {
     "salaire_brut": "Salaire brut (€)", "salaire_net": "Salaire net (€)",
     "date_audit": "Date", "heure_exacte": "Heure exacte", "utilisateur": "Utilisateur",
     "role": "Rôle", "action": "Action", "detail": "Détail",
+    "echeance_libelle": "Échéance", "categorie": "Catégorie", "date_echeance": "Date",
+    "montant_estime": "Montant estimé (€)", "statut_echeance": "Statut",
+    "demande": "Demande", "demandeur": "Demandeur", "montant_demande": "Montant (€)",
+    "date_demande": "Date de demande", "valideur": "À valider par",
     "entite": "Entité", "documents_presents": "Documents présents",
     "documents_requis": "Documents requis", "completude_pct": "Complétude (%)",
     "manquants": "Documents manquants", "type": "Type", "statut_caution": "Statut",
@@ -275,6 +280,8 @@ if can(role, "impayes"):
     tab_labels.append("⏰ Impayés")
 if can(role, "salaries"):
     tab_labels.append("👥 Salariés")
+if can(role, "prevision"):
+    tab_labels.append("📅 Échéances")
 if can(role, "admin"):
     tab_labels.append("🕘 Historique")
 if can(role, "prevision"):
@@ -291,6 +298,7 @@ tab_prev = tabs.get("🔮 Prévision et alertes")
 tab_imp = tabs.get("⏰ Impayés")
 tab_sal = tabs.get("👥 Salariés")
 tab_hist = tabs.get("🕘 Historique")
+tab_ech = tabs.get("📅 Échéances")
 
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
@@ -547,6 +555,19 @@ if tab_hist is not None:
             show(pd.DataFrame(history))
         else:
             st.info("Aucune action enregistrée pour le moment.")
+
+if tab_ech is not None:
+    with tab_ech:
+        st.subheader("📅 Échéances administratives à venir")
+        st.caption("URSSAF, TVA, paie, assurances, contrôles : rien ne doit être découvert au dernier moment.")
+        show(admin_deadlines(DEMO_ECHEANCES))
+        st.subheader("✅ Validations internes en attente")
+        st.caption("Demandes d'achat, locations, congés : qui demande, combien, depuis quand, qui valide.")
+        queue = validation_queue(DEMO_VALIDATIONS)
+        if queue.empty:
+            st.success("Aucune validation en attente.")
+        else:
+            show(queue)
 
 with tab_data:
     show(filtered.sort_values("date", ascending=False))

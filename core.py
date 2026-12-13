@@ -750,3 +750,38 @@ def purchase_summary(achats: list[dict]) -> pd.DataFrame:
             pivot[col] = 0
     pivot["reste_a_payer"] = (pivot["facture"] - pivot["paye"]).round(2)
     return pivot[["chantier", "commande", "livre", "facture", "paye", "reste_a_payer"]]
+
+
+# --- Échéances administratives et validations internes ---
+
+def admin_deadlines(items: list[dict], today=None) -> pd.DataFrame:
+    """Échéances récurrentes (URSSAF, TVA, assurances...) triées par urgence."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    rows = []
+    for item in items:
+        due = pd.Timestamp(item["echeance"])
+        days = (due - today).days
+        if days < 0:
+            statut, urgence = f"En retard de {-days} jours", 0
+        elif days <= 7:
+            statut, urgence = f"Dans {days} jours", 1
+        elif days <= 30:
+            statut, urgence = f"Dans {days} jours", 2
+        else:
+            statut, urgence = f"Dans {days} jours", 3
+        rows.append({"echeance_libelle": item["libelle"], "categorie": item.get("categorie", ""),
+                     "date_echeance": due, "montant_estime": item.get("montant"),
+                     "statut_echeance": statut, "_urgence": urgence})
+    return (pd.DataFrame(rows).sort_values(["_urgence", "date_echeance"])
+            .drop(columns="_urgence").reset_index(drop=True))
+
+
+def validation_queue(requests: list[dict]) -> pd.DataFrame:
+    """Demandes internes en attente de validation, plus anciennes d'abord."""
+    pending = [r for r in requests if normalize(r.get("statut", "en attente")) == "en attente"]
+    rows = [{"demande": r["libelle"], "demandeur": r.get("demandeur", ""),
+             "montant_demande": r.get("montant"), "date_demande": pd.Timestamp(r["date"]),
+             "valideur": r.get("valideur", "Direction")} for r in pending]
+    if not rows:
+        return pd.DataFrame(columns=["demande", "demandeur", "montant_demande", "date_demande", "valideur"])
+    return pd.DataFrame(rows).sort_values("date_demande").reset_index(drop=True)

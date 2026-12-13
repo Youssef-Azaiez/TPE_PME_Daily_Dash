@@ -50,3 +50,26 @@ DEMO_SALARIE_DOCS = [
     {"entite": "Jade Richard", "documents": _docs(SALARIE_DOCS, ["Attestation de formation sécurité", "Visite médicale"])},
     {"entite": "Noah Durand", "documents": _docs(SALARIE_DOCS, ["Contrat signé"])},
 ]
+
+DEMO_ECHEANCES = [
+    {"libelle": "URSSAF — cotisations mensuelles", "categorie": "Social", "echeance": "2026-12-15", "montant": 8500},
+    {"libelle": "TVA — déclaration mensuelle", "categorie": "Fiscal", "echeance": "2026-12-24", "montant": 5400},
+    {"libelle": "Paie — versement des salaires", "categorie": "Social", "echeance": "2026-12-28", "montant": 17481},
+    {"libelle": "Assurance RC décennale — renouvellement", "categorie": "Assurance", "echeance": "2027-01-01", "montant": 8900},
+    {"libelle": "Contrôle technique véhicules", "categorie": "Matériel", "echeance": "2027-01-18", "montant": 450},
+    {"libelle": "Loyer bureaux", "categorie": "Charges", "echeance": "2027-01-01", "montant": 2400},
+    {"libelle": "Attestation de vigilance sous-traitants", "categorie": "Conformité", "echeance": "2026-12-10", "montant": None},
+]
+
+DEMO_VALIDATIONS = [
+    {"libelle": "Achat matériaux Bureaux Horizon", "demandeur": "Conducteur de travaux",
+     "montant": 18500, "date": "2026-12-10", "valideur": "Direction", "statut": "en attente"},
+    {"libelle": "Location grue Résidence Les Oliviers", "demandeur": "Chef de chantier",
+     "montant": 6200, "date": "2026-12-11", "valideur": "Direction", "statut": "en attente"},
+    {"libelle": "Congés Emma Petit — semaine 52", "demandeur": "Emma Petit",
+     "montant": None, "date": "2026-12-09", "valideur": "Office Manager", "statut": "en attente"},
+    {"libelle": "Devis réparation camion benne", "demandeur": "Assistant administratif",
+     "montant": 1400, "date": "2026-12-12", "valideur": "Direction", "statut": "en attente"},
+    {"libelle": "Fournitures bureau décembre", "demandeur": "Assistant administratif",
+     "montant": 320, "date": "2026-12-05", "valideur": "Office Manager", "statut": "validée"},
+]

@@ -253,3 +253,17 @@ def test_document_completeness_cautions_purchases():
         {"chantier": "A", "statut": "facture", "montant": 10000},
         {"chantier": "A", "statut": "paye", "montant": 7000}])
     assert purchases.iloc[0]["reste_a_payer"] == 3000
+
+
+def test_deadlines_and_validations():
+    from core import admin_deadlines, validation_queue
+    deadlines = admin_deadlines(
+        [{"libelle": "URSSAF", "echeance": "2026-12-15", "montant": 8500},
+         {"libelle": "Vigilance", "echeance": "2026-12-10"}], today="2026-12-13")
+    assert deadlines.iloc[0]["echeance_libelle"] == "Vigilance"
+    assert "En retard" in deadlines.iloc[0]["statut_echeance"]
+    queue = validation_queue([
+        {"libelle": "Achat", "date": "2026-12-10", "statut": "en attente"},
+        {"libelle": "Congés", "date": "2026-12-09", "statut": "en attente"},
+        {"libelle": "Fournitures", "date": "2026-12-05", "statut": "validée"}])
+    assert list(queue["demande"]) == ["Congés", "Achat"]
