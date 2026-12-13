@@ -16,6 +16,7 @@ from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_
                   register_attempt, session_expired)
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
+from core_operations import normalize_directory, directory_summary, chantier_cost_control
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
                   caution_alerts, validation_queue,
@@ -246,6 +247,20 @@ if suppliers_file is not None:
         audit("Import répertoire fournisseurs", f"{len(suppliers)} ligne(s)")
     except Exception as e:  # noqa: BLE001
         st.error(f"Erreur de lecture du répertoire fournisseurs : {e}")
+
+if clients is not None:
+    try:
+        clients = normalize_directory(clients, "client")
+    except (KeyError, ValueError) as e:
+        st.error(f"Répertoire clients invalide : {e}")
+        clients = None
+
+if suppliers is not None:
+    try:
+        suppliers = normalize_directory(suppliers, "fournisseur")
+    except (KeyError, ValueError) as e:
+        st.error(f"Répertoire fournisseurs invalide : {e}")
+        suppliers = None
 
 if invoices_file is not None:
     try:
@@ -635,9 +650,9 @@ with tab_ops:
         if clients is None or clients.empty:
             st.info("Importez un répertoire clients ou lancez la démonstration.")
         else:
-            st.metric("Clients référencés", len(clients))
-            if "statut" in clients.columns:
-                st.metric("Clients actifs", int(clients["statut"].astype(str).str.lower().isin(["actif", "active"]).sum()))
+            stats = directory_summary(clients)
+            st.metric("Clients référencés", stats["total"])
+            st.caption(f"Actifs : {stats['actifs']} · Emails invalides : {stats['emails_invalides']} · Doublons potentiels : {stats['doublons']}")
             st.dataframe(clients, use_container_width=True, hide_index=True)
             st.download_button("Exporter les clients (CSV)", clients.to_csv(index=False).encode("utf-8-sig"), "clients_export.csv", "text/csv", key="export_clients")
     with supplier_col:
@@ -645,9 +660,9 @@ with tab_ops:
         if suppliers is None or suppliers.empty:
             st.info("Importez un répertoire fournisseurs ou lancez la démonstration.")
         else:
-            st.metric("Fournisseurs référencés", len(suppliers))
-            if "statut" in suppliers.columns:
-                st.metric("Fournisseurs actifs", int(suppliers["statut"].astype(str).str.lower().isin(["actif", "active"]).sum()))
+            stats = directory_summary(suppliers)
+            st.metric("Fournisseurs référencés", stats["total"])
+            st.caption(f"Actifs : {stats['actifs']} · Emails invalides : {stats['emails_invalides']} · Doublons potentiels : {stats['doublons']}")
             st.dataframe(suppliers, use_container_width=True, hide_index=True)
             st.download_button("Exporter les fournisseurs (CSV)", suppliers.to_csv(index=False).encode("utf-8-sig"), "fournisseurs_export.csv", "text/csv", key="export_fournisseurs")
     st.divider()
@@ -655,7 +670,6 @@ with tab_ops:
     if chantier_costs is None or chantier_costs.empty:
         st.info("Les coûts détaillés par chantier seront visibles avec les données de démonstration.")
     else:
-        from core_operations import chantier_cost_control
         cost_report = chantier_cost_control(chantier_costs)
         total_budget = float(cost_report["budget"].sum())
         total_committed = float(cost_report["engage"].sum())
