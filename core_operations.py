@@ -87,7 +87,6 @@ def chantier_cost_control(frame):
                 "poste": row["poste"],
                 "colonne": col,
                 "valeur": row[col],
-                "motif": "montant non fini" if bool(non_finite.loc[index]) else "montant illisible",
             })
         negative = parsed.notna() & ~non_finite & parsed.lt(0)
         for index, row in out.loc[negative, ["chantier", "poste", col]].iterrows():
