@@ -10,7 +10,11 @@ htmlcov/
 !.env.example
 *.xlsx
 *.xls
-!data/*.csv
+*.csv
+!data/demo_transactions.csv
+!data/demo_invoices.csv
+!data/demo_employees.csv
+!data/demo_chantiers.csv
 data/private/
 uploads/
 *.log
