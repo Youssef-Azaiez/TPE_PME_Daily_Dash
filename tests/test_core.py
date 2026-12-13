@@ -278,3 +278,38 @@ def test_office_expenses():
     office = office_expenses(df)
     assert set(office["poste"]) == {"Loyer et charges locatives", "Énergie et télécoms"}
     assert office["total"].sum() == -2780
+
+
+def test_invoice_status_exact_match_and_partial_payment():
+    from core import preprocess_invoices
+    inv = preprocess_invoices(pd.DataFrame({
+        "Client": ["Alpha", "Bravo", "Charlie", "Delta"],
+        "Montant TTC": [1000, 1000, 1000, 1000],
+        "Montant réglé": [0, 0, 250, 1000],
+        "Date d'échéance": ["2026-11-01"] * 4,
+        "Statut": ["impayée", "à payer", "partiellement payée", "payée"],
+    }))
+    assert set(inv["client"]) == {"Alpha", "Bravo", "Charlie"}
+    assert inv.loc[inv["client"] == "Charlie", "amount"].iloc[0] == 750
+
+
+def test_opening_balance_is_included_in_cash_position_and_forecast():
+    from core import health_indicators, weekly_forecast, forecast_with_schedule
+    df = preprocess(sample())
+    health = health_indicators(df, today="2026-02-15", opening_balance=20000)
+    assert health["solde"] == 25300
+    weekly = weekly_forecast(df, weeks=1, today="2026-02-15", opening_balance=20000)
+    assert weekly.iloc[0]["solde_projete"] > 20000
+    scheduled = forecast_with_schedule(df, horizons=(30,), today="2026-02-15", opening_balance=20000)
+    assert scheduled.iloc[0]["solde_projete"] >= 25300
+
+
+def test_payroll_is_not_double_counted_in_historical_outflows():
+    from core import weekly_forecast
+    df = preprocess(pd.DataFrame({
+        "Nom de la contrepartie": ["Client A", "Salaire", "Fournisseur"],
+        "Montant total (TTC)": [10000, -4000, -1000],
+        "Date": ["2026-12-01", "2026-12-02", "2026-12-03"],
+    }))
+    result = weekly_forecast(df, weeks=1, today="2026-12-10")
+    assert result.iloc[0]["decaissements_moyens"] > -1000
