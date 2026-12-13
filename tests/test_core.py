@@ -176,7 +176,7 @@ def test_contract_alerts_and_payroll_forecast():
     alerts = contract_alerts(emp, today="2026-12-12")
     text = " ".join(alerts["alerte"])
     assert "Fin de contrat dans 19 jours" in text
-    assert "période d'essai" in text
+    assert "période" not in text
     df = preprocess(sample())
     fc = weekly_forecast_with_payroll(df, employees=emp, today="2026-12-12")
     assert (fc["paie_programmee"] < 0).sum() >= 3  # paie mensuelle sur 13 semaines
@@ -325,3 +325,29 @@ def test_password_hash_validation_handles_malformed_values():
     from auth import verify_password
     assert not verify_password("anything", "not-a-valid-hash")
     assert not verify_password("anything", "pbkdf2_sha256$99999999$00$00")
+
+
+def test_trial_end_alert_requires_explicit_contract_date():
+    from core import contract_alerts, preprocess_employees
+    employees = preprocess_employees(pd.DataFrame({
+        "Nom": ["Martin"], "Prénom": ["Léa"], "Salaire brut": [3200],
+        "Contrat": ["CDI"], "Date d'entrée": ["2026-11-01"],
+        "Date fin période essai": ["2026-12-20"],
+    }))
+    alerts = contract_alerts(employees, today="2026-12-12")
+    assert any("période d’essai contractuelle" in item for item in alerts["alerte"])
+
+def test_empty_operational_lists_and_zero_market_are_safe():
+    from core import admin_deadlines, caution_alerts, document_completeness, chantier_analysis, preprocess_chantiers
+    assert admin_deadlines([]).empty
+    assert caution_alerts([]).empty
+    assert document_completeness([], ["Document"]).empty
+    projects = preprocess_chantiers(pd.DataFrame({"Chantier": ["Test"], "Marché": [0], "Facturé": [0]}))
+    analysis = chantier_analysis(projects)
+    assert analysis.loc[0, "pct_facture"] == 0
+
+def test_payroll_rate_is_validated():
+    from core import payroll_summary, preprocess_employees
+    employees = preprocess_employees(pd.DataFrame({"Nom": ["Test"], "Prénom": ["Demo"], "Salaire brut": [3000]}))
+    with pytest.raises(ValueError):
+        payroll_summary(employees, charges_rate=1.5)
