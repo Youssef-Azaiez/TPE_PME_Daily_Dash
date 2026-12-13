@@ -18,17 +18,28 @@ ROLES = {
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
     salt = salt or os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
-    return f"pbkdf2${salt.hex()}${digest.hex()}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)
+    return f"pbkdf2_sha256$600000${salt.hex()}${digest.hex()}"
 
 
 def verify_password(password: str, stored: str) -> bool:
+    """Vérifie les nouveaux hashes à 600k itérations et les anciens hashes 200k."""
     try:
-        _, salt_hex, digest_hex = stored.split("$")
-    except ValueError:
+        parts = stored.split("$")
+        if len(parts) == 4 and parts[0] == "pbkdf2_sha256":
+            iterations, salt_hex, digest_hex = int(parts[1]), parts[2], parts[3]
+        elif len(parts) == 3 and parts[0] == "pbkdf2":
+            iterations, salt_hex, digest_hex = 200_000, parts[1], parts[2]
+        else:
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(digest_hex)
+        if iterations < 100_000 or iterations > 1_000_000 or len(salt) < 16 or len(expected) != 32:
+            return False
+    except (ValueError, TypeError):
         return False
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 200_000)
-    return hmac.compare_digest(digest.hex(), digest_hex)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    return hmac.compare_digest(digest, expected)
 
 
 # Comptes de DÉMONSTRATION uniquement (données fictives).
@@ -51,7 +62,7 @@ def load_users(secrets: dict | None = None, environment: str | None = None) -> d
         for name, cfg in secrets["users"].items():
             role = cfg.get("role", "viewer")
             password_hash = cfg.get("password_hash", "")
-            if role not in ROLES or not isinstance(password_hash, str) or not password_hash.startswith("pbkdf2$"):
+            if role not in ROLES or not isinstance(password_hash, str) or not password_hash.startswith(("pbkdf2$", "pbkdf2_sha256$")):
                 raise ValueError(f"Configuration utilisateur invalide pour {name!r}")
             users[name.strip().lower()] = {"password_hash": password_hash, "role": role}
         if not users:
