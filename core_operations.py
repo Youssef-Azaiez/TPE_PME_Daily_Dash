@@ -1,4 +1,5 @@
 """Outils métier locaux pour les répertoires tiers et le contrôle des coûts BTP."""
+import math
 import re
 import pandas as pd
 
@@ -69,18 +70,40 @@ def chantier_cost_control(frame):
     out["chantier"] = out["chantier"].fillna("").astype(str).str.strip()
     out = out[out["chantier"] != ""].copy()
     invalid_values = []
+    negative_values = []
+    market_values = {}
+
     for col in ("budget", "engage", "facture", "paye", "marche"):
         raw_values = out[col]
         parsed = raw_values.map(parse_amount)
-        bad = parsed.isna() & raw_values.notna() & raw_values.astype(str).str.strip().ne("")
-        for _, row in out.loc[bad, ["chantier", "poste", col]].iterrows():
+        non_finite = parsed.map(
+            lambda value: pd.notna(value) and not math.isfinite(float(value))
+        )
+        non_empty = raw_values.notna() & raw_values.astype(str).str.strip().ne("")
+        bad = (parsed.isna() & non_empty) | non_finite
+        for index, row in out.loc[bad, ["chantier", "poste", col]].iterrows():
             invalid_values.append({
                 "chantier": row["chantier"],
                 "poste": row["poste"],
                 "colonne": col,
                 "valeur": row[col],
             })
+        negative = parsed.notna() & ~non_finite & parsed.lt(0)
+        for index, row in out.loc[negative, ["chantier", "poste", col]].iterrows():
+            negative_values.append({
+                "chantier": row["chantier"],
+                "poste": row["poste"],
+                "colonne": col,
+                "valeur": row[col],
+            })
+        if col == "marche":
+            for chantier, values in out.assign(_parsed_marche=parsed).groupby("chantier")["_parsed_marche"]:
+                distinct = sorted({round(float(value), 2) for value in values if pd.notna(value) and math.isfinite(float(value))})
+                if len(distinct) > 1:
+                    market_values[chantier] = distinct
+        parsed = parsed.mask(non_finite)
         out[col] = parsed.fillna(0.0).clip(lower=0)
+
     grouped = out.groupby("chantier", as_index=False).agg(
         budget=("budget", "sum"), engage=("engage", "sum"),
         factures_fournisseurs=("facture", "sum"), paye=("paye", "sum"),
@@ -91,6 +114,11 @@ def chantier_cost_control(frame):
     grouped["marge_sur_engage_estimee"] = grouped["marche"] - grouped["engage"]
     grouped["alerte_budget"] = grouped["ecart_budget"] > 0
     result = grouped.sort_values("ecart_budget", ascending=False).reset_index(drop=True)
-    # Valeurs non vides mais illisibles : comptées à 0, signalées ici (liste de dicts).
+    # Les valeurs problématiques restent visibles pour éviter de masquer les écarts.
     result.attrs["invalid_values"] = invalid_values
+    result.attrs["negative_values"] = negative_values
+    result.attrs["market_inconsistencies"] = [
+        {"chantier": chantier, "montants_marche": values}
+        for chantier, values in sorted(market_values.items())
+    ]
     return result

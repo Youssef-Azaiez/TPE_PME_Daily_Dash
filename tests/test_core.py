@@ -491,3 +491,54 @@ def test_employee_and_office_column_labels_do_not_collide():
         if isinstance(node, ast.Dict) and len(node.keys) > 20:
             keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
             assert len(keys) == len(set(keys)), "clé dupliquée dans un dictionnaire de libellés"
+
+
+def test_chantier_cost_control_flags_negative_and_inconsistent_market_values():
+    from core_operations import chantier_cost_control
+
+    frame = pd.DataFrame({
+        "chantier": ["A", "A", "A"],
+        "poste": ["Matériaux", "Main d'œuvre", "Transport"],
+        "budget": ["100", "-10", "50"],
+        "engage": ["120", "0", "50"],
+        "facture": ["90", "0", "30"],
+        "paye": ["80", "0", "30"],
+        "marche": ["500", "550", "500"],
+    })
+    report = chantier_cost_control(frame)
+    assert report.loc[0, "budget"] == 150
+    assert len(report.attrs["negative_values"]) == 1
+    assert report.attrs["negative_values"][0]["colonne"] == "budget"
+    assert report.attrs["market_inconsistencies"] == [
+        {"chantier": "A", "montants_marche": [500.0, 550.0]}
+    ]
+
+
+def test_chantier_cost_control_flags_non_finite_values():
+    from core_operations import chantier_cost_control
+
+    frame = pd.DataFrame({
+        "chantier": ["A"], "poste": ["Matériaux"], "budget": [float("inf")],
+        "engage": ["10"], "facture": ["10"], "paye": ["0"], "marche": ["100"],
+    })
+    report = chantier_cost_control(frame)
+    assert report.loc[0, "budget"] == 0
+    assert report.attrs["invalid_values"][0]["valeur"] == float("inf")
+
+
+def test_payroll_and_office_charts_use_distinct_business_columns():
+    from pathlib import Path
+
+    source = Path("app.py").read_text(encoding="utf-8")
+    assert 'employees.groupby("poste")["salaire_brut"]' in source
+    assert 'color=alt.Color("poste:N"' in source
+    assert 'y=alt.Y("poste_depense:N"' in source
+    assert 'color=alt.Color("poste_depense:N"' in source
+
+
+def test_directory_permission_is_not_available_to_viewer():
+    from auth import can
+
+    assert can("admin", "directories")
+    assert can("user", "directories")
+    assert not can("viewer", "directories")
