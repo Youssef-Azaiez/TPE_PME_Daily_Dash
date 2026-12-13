@@ -219,3 +219,18 @@ def test_lockout_and_session_timeout():
     assert register_attempt(state, success=True, now=2000)["failures"] == 0
     assert session_expired(last_activity=0, now=1801)
     assert not session_expired(last_activity=0, now=600)
+
+
+def test_audit_log_per_user():
+    from datetime import datetime
+    from auth import audit_for_user, log_action
+    audit = []
+    log_action(audit, "admin", "admin", "Connexion", now=datetime(2026, 12, 13, 1, 40, 5))
+    log_action(audit, "user", "user", "Import bancaire", "releve.xlsx",
+               now=datetime(2026, 12, 13, 1, 42, 30))
+    log_action(audit, "admin", "admin", "Export Excel", now=datetime(2026, 12, 13, 1, 45, 0))
+    assert audit[0]["heure_exacte"] == "01:40:05"
+    assert len(audit_for_user(audit)) == 3
+    admin_history = audit_for_user(audit, "admin")
+    assert [e["action"] for e in admin_history] == ["Export Excel", "Connexion"]
+    assert audit_for_user(audit, "user")[0]["detail"] == "releve.xlsx"

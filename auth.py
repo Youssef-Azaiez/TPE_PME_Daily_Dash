@@ -84,3 +84,29 @@ def is_locked(state: dict, now: float) -> bool:
 
 def session_expired(last_activity: float, now: float) -> bool:
     return now - last_activity > SESSION_TIMEOUT_SECONDS
+
+
+# --- Journal d'audit : historique des actions par utilisateur ---
+
+from datetime import datetime, timezone
+
+
+def log_action(audit: list, username: str, role: str, action: str, detail: str = "",
+               now: datetime | None = None) -> list:
+    """Ajoute une entrée horodatée au journal. Retourne le journal mis à jour."""
+    moment = now or datetime.now(timezone.utc).astimezone()
+    audit.append({
+        "date": moment.strftime("%d/%m/%Y"),
+        "heure_exacte": moment.strftime("%H:%M:%S"),
+        "utilisateur": username,
+        "role": role,
+        "action": action,
+        "detail": detail,
+    })
+    return audit
+
+
+def audit_for_user(audit: list, username: str | None = None) -> list:
+    """Historique complet, ou filtré sur un utilisateur, du plus récent au plus ancien."""
+    entries = [e for e in audit if username in (None, "", "Tous") or e["utilisateur"] == username]
+    return list(reversed(entries))

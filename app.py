@@ -10,7 +10,8 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from auth import authenticate, can, is_locked, load_users, register_attempt, session_expired
+from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_action,
+                  register_attempt, session_expired)
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   all_reminders, chantier_analysis, collection_plan, detect_columns,
                   executive_summary, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
@@ -50,6 +51,8 @@ LABELS = {
     "nom": "Nom", "prenom": "Prénom", "poste": "Poste", "contrat": "Contrat",
     "date_entree": "Date d'entrée", "date_fin": "Date de fin",
     "salaire_brut": "Salaire brut (€)", "salaire_net": "Salaire net (€)",
+    "date_audit": "Date", "heure_exacte": "Heure exacte", "utilisateur": "Utilisateur",
+    "role": "Rôle", "action": "Action", "detail": "Détail",
     "montant_du": "Montant dû (€)", "retard_max_jours": "Retard max (jours)",
     "niveau_relance": "Niveau", "prochaine_action": "Prochaine action",
     "chantier": "Chantier", "marche": "Marché (€)", "facture_ch": "Facturé (€)",
@@ -74,6 +77,12 @@ def show(frame):
     st.dataframe(out, use_container_width=True, hide_index=True)
 
 
+def audit(action, detail=""):
+    if st.session_state.get("username"):
+        log_action(st.session_state.setdefault("audit", []),
+                   st.session_state["username"], st.session_state.get("role", ""), action, detail)
+
+
 rules = load_rules()
 
 # --- Connexion sécurisée et droits d'accès ---
@@ -86,6 +95,7 @@ with st.sidebar:
     if st.session_state.get("role"):
         st.success(f"Connecté : {st.session_state['username']} ({st.session_state['role']})")
         if st.button("Se déconnecter"):
+            audit("Déconnexion")
             st.session_state.pop("role", None)
             st.session_state.pop("username", None)
             st.rerun()
@@ -99,9 +109,9 @@ with st.sidebar:
             else:
                 role = authenticate(users, username, password)
                 st.session_state["attempts"] = register_attempt(attempt_state, bool(role), time.time())
-                st.session_state.setdefault("audit", []).append(
-                    {"heure": time.strftime("%H:%M:%S"), "utilisateur": username.strip().lower(),
-                     "evenement": "connexion réussie" if role else "échec de connexion"})
+                log_action(st.session_state.setdefault("audit", []),
+                           username.strip().lower(), role or "-",
+                           "Connexion réussie" if role else "Échec de connexion")
                 if role:
                     st.session_state["role"] = role
                     st.session_state["username"] = username.strip().lower()
@@ -169,6 +179,8 @@ chantiers = None
 if uploaded:
     try:
         frames = {f.name.rsplit(".", 1)[0]: read_table(f) for f in uploaded}
+        for f in uploaded:
+            audit("Import bancaire", f.name)
         for name, frame in frames.items():
             detected = detect_columns(frame)
             if detected:
@@ -180,6 +192,8 @@ if uploaded:
     except Exception as e:  # noqa: BLE001
         st.error(f"Erreur de lecture du fichier : {e}")
 elif demo or st.session_state.get("demo"):
+    if not st.session_state.get("demo"):
+        audit("Lancement de la démonstration")
     st.session_state["demo"] = True
     df = preprocess(pd.read_csv("data/demo_transactions.csv"), rules)
     invoices = preprocess_invoices(pd.read_csv("data/demo_invoices.csv"))
@@ -190,12 +204,14 @@ elif demo or st.session_state.get("demo"):
 if employees_file is not None:
     try:
         employees = preprocess_employees(read_table(employees_file).astype(str))
+        audit("Import fiches salariés", employees_file.name)
     except Exception as e:  # noqa: BLE001
         st.error(f"Erreur de lecture des fiches salariés : {e}")
 
 if invoices_file is not None:
     try:
         invoices = preprocess_invoices(read_table(invoices_file))
+        audit("Import factures clients", invoices_file.name)
     except Exception as e:  # noqa: BLE001
         st.error(f"Erreur de lecture des factures : {e}")
 
@@ -242,6 +258,8 @@ if can(role, "impayes"):
     tab_labels.append("⏰ Impayés")
 if can(role, "salaries"):
     tab_labels.append("👥 Salariés")
+if can(role, "admin"):
+    tab_labels.append("🕘 Historique")
 if can(role, "prevision"):
     tab_labels.append("🏗️ Chantiers")
 tab_labels.append("📋 Transactions")
@@ -255,6 +273,7 @@ tab_data = tabs["📋 Transactions"]
 tab_prev = tabs.get("🔮 Prévision et alertes")
 tab_imp = tabs.get("⏰ Impayés")
 tab_sal = tabs.get("👥 Salariés")
+tab_hist = tabs.get("🕘 Historique")
 
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
@@ -404,12 +423,7 @@ if tab_sal is not None:
                 st.success("Aucune alerte : pas de fin de contrat proche ni de période d'essai en cours.")
             else:
                 show(alerts)
-            st.subheader("Journal d'audit de la session")
-            audit = st.session_state.get("audit", [])
-            if audit:
-                show(pd.DataFrame(audit))
-            else:
-                st.caption("Aucun événement enregistré dans cette session.")
+            st.caption("L'historique complet des actions est dans l'onglet 🕘 Historique.")
             st.subheader("Effectif (données sensibles masquées)")
             display = employees.copy()
             display["nir"] = display["nir"].astype(str).str.replace(r"^(\d{5})\d+(\d{2})$", r"\1*****\2", regex=True)
@@ -430,6 +444,21 @@ if tab_ch is not None:
             show(analysis.rename(columns={"facture": "facture_ch"})[["chantier", "tresorerie_bloquee",
                  "reste_a_facturer", "reste_a_encaisser", "client", "marche", "facture_ch",
                  "encaisse", "retenue", "avancement", "pct_facture"]])
+
+if tab_hist is not None:
+    with tab_hist:
+        st.subheader("Historique des actions par utilisateur")
+        st.caption("Chaque action est horodatée à la seconde. Journal de session : "
+                   "il repart à zéro à chaque redémarrage de l'application, "
+                   "une base de données serait nécessaire pour un historique permanent.")
+        entries = st.session_state.get("audit", [])
+        users_seen = ["Tous"] + sorted({e["utilisateur"] for e in entries})
+        selected = st.selectbox("Utilisateur", users_seen)
+        history = audit_for_user(entries, selected)
+        if history:
+            show(pd.DataFrame(history))
+        else:
+            st.info("Aucune action enregistrée pour le moment.")
 
 with tab_data:
     show(filtered.sort_values("date", ascending=False))
