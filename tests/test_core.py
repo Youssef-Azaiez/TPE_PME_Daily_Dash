@@ -267,3 +267,14 @@ def test_deadlines_and_validations():
         {"libelle": "Congés", "date": "2026-12-09", "statut": "en attente"},
         {"libelle": "Fournitures", "date": "2026-12-05", "statut": "validée"}])
     assert list(queue["demande"]) == ["Congés", "Achat"]
+
+
+def test_office_expenses():
+    from core import office_expenses
+    df = preprocess(pd.DataFrame({
+        "Nom de la contrepartie": ["SCI Les Lilas Loyer", "EDF", "Client Alpha"],
+        "Montant total (TTC)": [-2400, -380, 10000],
+        "Date": ["2026-11-01", "2026-11-05", "2026-11-10"]}))
+    office = office_expenses(df)
+    assert set(office["poste"]) == {"Loyer et charges locatives", "Énergie et télécoms"}
+    assert office["total"].sum() == -2780

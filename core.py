@@ -785,3 +785,23 @@ def validation_queue(requests: list[dict]) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame(columns=["demande", "demandeur", "montant_demande", "date_demande", "valideur"])
     return pd.DataFrame(rows).sort_values("date_demande").reset_index(drop=True)
+
+
+def office_expenses(df: pd.DataFrame) -> pd.DataFrame:
+    """Dépenses du bureau par poste, avec moyenne mensuelle et tendance."""
+    office_categories = ["Loyer et charges locatives", "Énergie et télécoms",
+                         "Fournitures et bureau", "Assurances", "Frais bancaires",
+                         "Restauration", "Transport et carburant"]
+    office = df[df["category"].isin(office_categories) & (df["amount"] < 0)].copy()
+    if office.empty:
+        return pd.DataFrame(columns=["poste", "total", "moyenne_mensuelle", "dernier_mois", "tendance_pct"])
+    office["month"] = office["date"].dt.to_period("M")
+    rows = []
+    for poste, group in office.groupby("category"):
+        monthly = group.groupby("month")["amount"].sum()
+        avg = float(monthly.mean())
+        last = float(monthly.iloc[-1])
+        rows.append({"poste": poste, "total": round(float(group["amount"].sum()), 2),
+                     "moyenne_mensuelle": round(avg, 2), "dernier_mois": round(last, 2),
+                     "tendance_pct": round((abs(last) - abs(avg)) / abs(avg) * 100, 1) if avg else 0})
+    return pd.DataFrame(rows).sort_values("total").reset_index(drop=True)
