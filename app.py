@@ -149,13 +149,13 @@ if not role:
 
 with st.sidebar:
     st.header("📂 Données")
-    uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .xls, .csv)", type=["xlsx", "csv"], accept_multiple_files=True, max_upload_size=10)
-    invoices_file = st.file_uploader("Factures clients (optionnel, pour les impayés)",
+    uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .csv)", type=["xlsx", "csv"], accept_multiple_files=True, max_upload_size=10)
+    invoices_file = st.file_uploader("Factures clients (optionnel, XLSX/CSV)",
                                      type=["xlsx", "csv"], max_upload_size=10)
     employees_file = None
     if can(role, "salaries"):
-        employees_file = st.file_uploader("Fiches salariés (admin uniquement)",
-                                          type=["xlsx", "xls", "csv"])
+        employees_file = st.file_uploader("Fiches salariés fictives ou de test (admin uniquement)",
+                                          type=["xlsx", "csv"], max_upload_size=10)
     demo = st.button("▶️ Lancer la démonstration (données fictives)", use_container_width=True)
     opening_balance = st.number_input(
         "Solde d'ouverture (€)",
