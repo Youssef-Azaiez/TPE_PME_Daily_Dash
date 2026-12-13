@@ -32,6 +32,7 @@ DEMO_ACHATS = [
     {"chantier": "Résidence Les Oliviers", "statut": "facture", "montant": 455000},
     {"chantier": "Résidence Les Oliviers", "statut": "paye", "montant": 430000},
     {"chantier": "Rénovation Hôtel Bellevue", "statut": "commande", "montant": 310000},
+    {"chantier": "Rénovation Hôtel Bellevue", "statut": "livre", "montant": 295000},
     {"chantier": "Rénovation Hôtel Bellevue", "statut": "facture", "montant": 290000},
     {"chantier": "Rénovation Hôtel Bellevue", "statut": "paye", "montant": 250000},
 ]
