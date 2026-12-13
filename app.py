@@ -6,6 +6,7 @@ avec des données entièrement fictives.
 import io
 import os
 import time
+from pathlib import Path
 
 import altair as alt
 import pandas as pd
@@ -24,6 +25,9 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   contract_alerts, office_expenses, preprocess_chantiers, purchase_summary, validate_employees, weekly_forecast,
                   weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties)
+
+APP_DIR = Path(__file__).resolve().parent
+DATA_DIR = APP_DIR / "data"
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
 st.title("💰 Dashboard de trésorerie PME")
@@ -156,6 +160,8 @@ with st.sidebar:
     if can(role, "salaries"):
         employees_file = st.file_uploader("Fiches salariés fictives ou de test (admin uniquement)",
                                           type=["xlsx", "csv"], max_upload_size=10)
+    clients_file = st.file_uploader("Répertoire clients (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
+    suppliers_file = st.file_uploader("Répertoire fournisseurs (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
     demo = st.button("▶️ Lancer la démonstration (données fictives)", use_container_width=True)
     opening_balance = st.number_input(
         "Solde d'ouverture (€)",
@@ -186,6 +192,9 @@ df = None
 invoices = None
 employees = None
 chantiers = None
+clients = None
+suppliers = None
+chantier_costs = None
 if uploaded:
     try:
         frames = {}
@@ -208,10 +217,10 @@ elif demo or st.session_state.get("demo"):
     if not st.session_state.get("demo"):
         audit("Lancement de la démonstration")
     st.session_state["demo"] = True
-    df = preprocess(pd.read_csv("data/demo_transactions.csv"), rules)
-    invoices = preprocess_invoices(pd.read_csv("data/demo_invoices.csv"))
-    employees = preprocess_employees(pd.read_csv("data/demo_employees.csv", dtype=str))
-    chantiers = preprocess_chantiers(pd.read_csv("data/demo_chantiers.csv"))
+    df = preprocess(pd.read_csv(DATA_DIR / "demo_transactions.csv"), rules)
+    invoices = preprocess_invoices(pd.read_csv(DATA_DIR / "demo_invoices.csv"))
+    employees = preprocess_employees(pd.read_csv(DATA_DIR / "demo_employees.csv", dtype=str))
+    chantiers = preprocess_chantiers(pd.read_csv(DATA_DIR / "demo_chantiers.csv"))
     st.info("Démonstration avec des données 100 % fictives, générées pour l'exemple.")
 
 if employees_file is not None:
@@ -220,6 +229,20 @@ if employees_file is not None:
         audit("Import fiches salariés", employees_file.name)
     except Exception as e:  # noqa: BLE001
         st.error(f"Erreur de lecture des fiches salariés : {e}")
+
+if clients_file is not None:
+    try:
+        clients = read_table(clients_file)
+        audit("Import répertoire clients", f"{len(clients)} ligne(s)")
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Erreur de lecture du répertoire clients : {e}")
+
+if suppliers_file is not None:
+    try:
+        suppliers = read_table(suppliers_file)
+        audit("Import répertoire fournisseurs", f"{len(suppliers)} ligne(s)")
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Erreur de lecture du répertoire fournisseurs : {e}")
 
 if invoices_file is not None:
     try:
@@ -277,6 +300,7 @@ if can(role, "admin"):
     tab_labels.append("🕘 Historique")
 if can(role, "prevision"):
     tab_labels.append("🏗️ Chantiers")
+tab_labels.append("🏢 Clients & fournisseurs")
 tab_labels.append("📋 Transactions")
 tabs = dict(zip(tab_labels, st.tabs(tab_labels)))
 tab_dir = tabs["🧭 Dirigeant"]
@@ -290,6 +314,7 @@ tab_imp = tabs.get("⏰ Impayés")
 tab_sal = tabs.get("👥 Salariés")
 tab_hist = tabs.get("🕘 Historique")
 tab_ech = tabs.get("📅 Échéances")
+tab_ops = tabs["🏢 Clients & fournisseurs"]
 
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
@@ -597,3 +622,44 @@ with tab_data:
         st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")
     else:
         st.caption("Export réservé aux rôles user et admin.")
+
+with tab_ops:
+    st.subheader("Répertoire clients et fournisseurs")
+    st.caption("Répertoires fictifs ou fichiers CSV/XLSX importés. Les modifications ne sont pas persistées : exportez les tableaux pour conserver un instantané local.")
+    client_col, supplier_col = st.columns(2)
+    with client_col:
+        st.markdown("#### Clients")
+        if clients is None or clients.empty:
+            st.info("Importez un répertoire clients ou lancez la démonstration.")
+        else:
+            st.metric("Clients référencés", len(clients))
+            if "statut" in clients.columns:
+                st.metric("Clients actifs", int(clients["statut"].astype(str).str.lower().isin(["actif", "active"]).sum()))
+            st.dataframe(clients, use_container_width=True, hide_index=True)
+            st.download_button("Exporter les clients (CSV)", clients.to_csv(index=False).encode("utf-8-sig"), "clients_export.csv", "text/csv", key="export_clients")
+    with supplier_col:
+        st.markdown("#### Fournisseurs")
+        if suppliers is None or suppliers.empty:
+            st.info("Importez un répertoire fournisseurs ou lancez la démonstration.")
+        else:
+            st.metric("Fournisseurs référencés", len(suppliers))
+            if "statut" in suppliers.columns:
+                st.metric("Fournisseurs actifs", int(suppliers["statut"].astype(str).str.lower().isin(["actif", "active"]).sum()))
+            st.dataframe(suppliers, use_container_width=True, hide_index=True)
+            st.download_button("Exporter les fournisseurs (CSV)", suppliers.to_csv(index=False).encode("utf-8-sig"), "fournisseurs_export.csv", "text/csv", key="export_fournisseurs")
+    st.divider()
+    st.subheader("Contrôle des coûts par chantier")
+    if chantier_costs is None or chantier_costs.empty:
+        st.info("Les coûts détaillés par chantier seront visibles avec les données de démonstration.")
+    else:
+        from core_operations import chantier_cost_control
+        cost_report = chantier_cost_control(chantier_costs)
+        total_budget = float(cost_report["budget"].sum())
+        total_committed = float(cost_report["engage"].sum())
+        total_paid = float(cost_report["paye"].sum())
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Budget total", f"{total_budget:,.0f} €".replace(",", " "))
+        c2.metric("Engagé", f"{total_committed:,.0f} €".replace(",", " "), delta=f"{total_committed-total_budget:+,.0f} € vs budget".replace(",", " "), delta_color="inverse")
+        c3.metric("Déjà payé", f"{total_paid:,.0f} €".replace(",", " "))
+        st.dataframe(cost_report, use_container_width=True, hide_index=True)
+        st.download_button("Exporter le contrôle des coûts (CSV)", cost_report.to_csv(index=False).encode("utf-8-sig"), "controle_couts_chantiers.csv", "text/csv", key="export_chantier_costs")
