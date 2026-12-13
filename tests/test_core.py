@@ -305,15 +305,22 @@ def test_opening_balance_is_included_in_cash_position_and_forecast():
 
 
 def test_payroll_is_not_double_counted_in_historical_outflows():
-    from core import weekly_forecast
+    from core import preprocess_employees, weekly_forecast, weekly_forecast_with_payroll
     df = preprocess(pd.DataFrame({
         "Nom de la contrepartie": ["Client A", "Salaire", "Fournisseur"],
         "Montant total (TTC)": [10000, -4000, -1000],
         "Date": ["2026-12-01", "2026-12-02", "2026-12-03"],
     }))
-    result = weekly_forecast(df, weeks=1, today="2026-12-10")
-    assert result.iloc[0]["decaissements_moyens"] > -1000
-
+    without_payroll_module = weekly_forecast(df, weeks=1, today="2026-12-10")
+    assert without_payroll_module.iloc[0]["decaissements_moyens"] < -1000
+    employees = preprocess_employees(pd.DataFrame({
+        "Nom": ["Test"], "Prénom": ["Demo"], "Salaire brut": [3000],
+    }))
+    with_payroll_module = weekly_forecast_with_payroll(
+        df, employees=employees, weeks=1, today="2026-12-10"
+    )
+    assert with_payroll_module.iloc[0]["decaissements_moyens"] > -1000
+    assert with_payroll_module.iloc[0]["paie_programmee"] == 0
 
 def test_production_auth_fails_closed_without_configured_users():
     from auth import load_users
