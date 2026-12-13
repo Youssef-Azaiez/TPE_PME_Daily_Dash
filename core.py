@@ -460,8 +460,6 @@ EMPLOYEE_ALIASES = {
     "iban": ["iban"],
 }
 
-SMIC_MENSUEL_BRUT = 1801.80  # ordre de grandeur 2026, à ajuster
-
 
 def iban_valid(iban: str) -> bool:
     iban = re.sub(r"\s+", "", str(iban)).upper()
@@ -518,9 +516,6 @@ def validate_employees(df: pd.DataFrame, today=None) -> pd.DataFrame:
             issues.append({"salarie": who, "niveau": level, "anomalie": message})
         if pd.isna(row["salaire_brut"]) or row["salaire_brut"] <= 0:
             add("Erreur", "Salaire brut manquant ou invalide")
-        elif row["salaire_brut"] < SMIC_MENSUEL_BRUT:
-            add("À vérifier", f"Salaire brut ({row['salaire_brut']:.0f} €) inférieur au SMIC mensuel "
-                              f"({SMIC_MENSUEL_BRUT:.0f} €) : temps partiel ou erreur ?")
         if pd.notna(row["salaire_net"]) and pd.notna(row["salaire_brut"]) and row["salaire_brut"] > 0:
             ratio = row["salaire_net"] / row["salaire_brut"]
             if ratio > 1:
