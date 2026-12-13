@@ -358,3 +358,46 @@ def test_payroll_rate_is_validated():
     employees = preprocess_employees(pd.DataFrame({"Nom": ["Test"], "Prénom": ["Demo"], "Salaire brut": [3000]}))
     with pytest.raises(ValueError):
         payroll_summary(employees, charges_rate=1.5)
+def test_locale_amount_parser():
+    from core import parse_amount
+    assert parse_amount("1 234,56 €") == 1234.56
+    assert parse_amount("1.234,56") == 1234.56
+    assert parse_amount("1,234.56") == 1234.56
+    assert parse_amount("(250,00)") == -250.0
+    assert parse_amount("1234.56") == 1234.56
+    assert pd.isna(parse_amount("montant inconnu"))
+
+
+def test_preprocess_locale_amounts():
+    df = preprocess(pd.DataFrame({
+        "Nom de la contrepartie": ["Client A", "Fournisseur B"],
+        "Montant total (TTC)": ["1.234,56 €", "(250,00)"],
+        "Date": ["13/12/2026", "14/12/2026"],
+    }))
+    assert df["amount"].tolist() == [1234.56, -250.0]
+
+
+def test_local_directories_and_btp_cost_control():
+    from core_operations import normalize_directory, directory_summary, chantier_cost_control
+    clients = normalize_directory(pd.DataFrame({
+        "Société": ["Entreprise Alpha", "Entreprise Alpha", "Entreprise Beta"],
+        "Email": ["alpha@example.test", "invalid-email", "beta@example.test"],
+        "Statut": ["Actif", "Actif", "Prospect"],
+    }), "client")
+    summary = directory_summary(clients)
+    assert summary["total"] == 3
+    assert summary["emails_invalides"] == 1
+    assert summary["doublons"] == 2
+    costs = chantier_cost_control(pd.DataFrame({
+        "chantier": ["A", "A", "B"], "poste": ["Matériaux", "Sous-traitance", "Matériaux"],
+        "budget": [100, 200, 150], "engage": [130, 190, 140],
+        "facture": [90, 150, 100], "paye": [80, 120, 100],
+        "marche": [500, 500, 400],
+    }))
+    row_a = costs[costs["chantier"] == "A"].iloc[0]
+    assert row_a["budget"] == 300
+    assert row_a["engage"] == 320
+    assert row_a["ecart_budget"] == 20
+    assert row_a["reste_a_payer"] == 40
+    assert row_a["marge_budgetaire_estimee"] == 200
+    assert bool(row_a["alerte_budget"])
