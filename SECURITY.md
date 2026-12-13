@@ -1,41 +1,43 @@
-# Sécurité, confidentialité et gouvernance
+# Sécurité et limites de traitement
 
-## Modèle de données
+## Classification
 
-- Aucune donnée réelle dans ce dépôt : démonstration 100 % fictive.
-- Les fichiers importés (banque, factures, salariés) sont traités en
-  mémoire, dans la session de l'utilisateur uniquement. Rien n'est
-  stocké sur disque, rien n'est transmis à un service tiers.
-- NIR et IBAN sont masqués à l'affichage et ne sont jamais journalisés.
+Prototype personnel pour tests sur données fictives. Ce dépôt n'est ni un SaaS sécurisé, ni un logiciel comptable, ni un outil de paie.
 
-## Authentification et droits
+## Données
 
-- Mots de passe hachés en PBKDF2-HMAC-SHA256 (200 000 itérations, sel
-  aléatoire), jamais en clair dans le code.
-- Comptes définis dans les secrets Streamlit en production ; les
-  comptes de démonstration publics ne donnent accès qu'aux données
-  fictives et doivent être désactivés dès que des secrets sont définis.
-- Trois rôles au moindre privilège : viewer (consultation), user
-  (+ prévision, impayés, relances, export), admin (+ fiches salariés,
-  journal d'audit).
-- Verrouillage après 5 échecs de connexion (5 minutes), expiration de
-  session après 30 minutes d'inactivité, journal d'audit de session
-  visible par l'admin.
+- Les données dans `data/` sont fictives.
+- Aucun relevé bancaire réel, fichier RH, NIR, IBAN, bulletin de paie, document client ou secret ne doit être committé.
+- Les fichiers importés depuis le navigateur sont transmis au serveur Streamlit qui exécute l'application, même si le traitement est effectué en mémoire.
+- Pour des tests privés, privilégier une exécution locale sur un appareil maîtrisé. Ne pas importer des données appartenant à un employeur sans autorisation explicite.
+- Les imports ne sont pas persistés dans une base métier ; cela ne signifie pas qu'ils ne sont pas transmis à l'hébergeur.
 
-## Limites connues (honnêteté)
+## Authentification actuelle
 
-- Pas de double authentification (2FA) : à ajouter avant tout usage
-  avec des données réelles sensibles.
-- Pas de journalisation persistante ni d'alerte en cas d'intrusion :
-  le journal est limité à la session.
-- Hébergement Streamlit Community Cloud : adapté à la démonstration,
-  pas à des données RH réelles. Pour un usage réel : hébergement
-  maîtrisé (UE), base de données chiffrée, sauvegardes, DPO/RGPD.
-- Dépendances Python mises à jour via Dependabot (hebdomadaire).
+- PBKDF2-HMAC-SHA256 à 600 000 itérations pour les nouveaux hashes ; compatibilité avec les anciens hashes à 200 000.
+- Comptes fictifs disponibles uniquement hors production.
+- En `APP_ENV=production`, l'application échoue si aucun compte n'est fourni via les secrets.
+- Rôles simples : admin, user, viewer.
+- Le verrouillage et le journal sont conservés dans la session Streamlit : ils peuvent disparaître au redémarrage ou être contournés par une nouvelle session.
+- Pas de MFA ni de fournisseur d'identité.
 
-## Gouvernance
+## Risques à traiter avant tout usage public
 
-- Toute évolution passe par des tests unitaires avant publication.
-- Aucune donnée personnelle réelle ne doit être committée : le
-  .gitignore exclut les fichiers Excel et les secrets.
-- En cas de faille découverte : corriger, publier, puis documenter ici.
+1. PostgreSQL avec isolation tenant testée contre les accès inter-organisations.
+2. OIDC, MFA, récupération de compte et révocation de sessions.
+3. Autorisations serveur sur chaque ressource.
+4. Chiffrement au repos et en transit, gestion et rotation des clés.
+5. Stockage objet privé, URLs signées, validation de contenu et antivirus.
+6. Journal d'audit durable et protégé contre l'altération.
+7. Rate limiting centralisé, surveillance et alertes.
+8. Sauvegardes chiffrées et restauration testée.
+9. Revue RGPD : finalités, minimisation, durées, sous-traitants, hébergement, transferts, droits et analyse d'impact si nécessaire.
+10. Revue juridique et test d'intrusion indépendant.
+
+## Calculs financiers
+
+Les indicateurs et prévisions sont des aides à la décision, pas des soldes certifiés. Le solde d'ouverture est fourni manuellement et doit être cohérent avec les mouvements importés. Le rapprochement est heuristique et exige une validation humaine.
+
+## Signalement
+
+Signaler les vulnérabilités au mainteneur sans publier de données sensibles ni d'exploit opérationnel dans une issue publique.
