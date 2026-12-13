@@ -401,3 +401,62 @@ def test_local_directories_and_btp_cost_control():
     assert row_a["reste_a_payer"] == 40
     assert row_a["marge_budgetaire_estimee"] == 200
     assert bool(row_a["alerte_budget"])
+
+
+def test_parse_amount_typographic_and_trailing_minus():
+    from core import parse_amount
+    assert parse_amount("\u2212150,00") == -150.0
+    assert parse_amount("120,00-") == -120.0
+    assert parse_amount("\u2013 45,50 \u20ac") == -45.5
+    assert parse_amount("(80,00)") == -80.0
+    assert parse_amount("1 234,56") == 1234.56
+
+
+def test_preprocess_reports_rejected_rows_instead_of_silently_dropping():
+    raw = pd.DataFrame({
+        "Date": ["2026-01-05", "2026-01-06", "2026-02-30"],
+        "Nom de la contrepartie": ["EDF", "Client X", "Loyer"],
+        "Montant total (TTC)": ["\u2212150,00", "abc", "-10,00"],
+    })
+    out = preprocess(raw)
+    assert out["amount"].tolist() == [-150.0]
+    rejected = pd.DataFrame(out.attrs["rejected_rows"])
+    assert sorted(rejected["counterparty"]) == ["Client X", "Loyer"]
+    assert set(rejected["motif"]) == {"montant illisible", "date illisible"}
+
+
+def test_merge_accounts_keeps_rejected_rows_with_account():
+    from core import merge_accounts
+    raw = pd.DataFrame({
+        "Date": ["2026-01-05", "2026-01-06"],
+        "Nom de la contrepartie": ["A", "B"],
+        "Montant total (TTC)": ["10,00", "n/a"],
+    })
+    out = merge_accounts({"Compte 1": raw})
+    assert len(out) == 1
+    assert [r["account"] for r in out.attrs["rejected_rows"]] == ["Compte 1"]
+
+
+def test_chantier_cost_control_parses_french_amounts():
+    from core_operations import chantier_cost_control
+    frame = pd.DataFrame({
+        "chantier": ["A"], "poste": ["x"], "budget": ["1 200,50"],
+        "engage": ["1 500,00"], "facture": ["900,00"], "paye": ["0"],
+        "marche": ["5 000,00"],
+    })
+    row = chantier_cost_control(frame).iloc[0]
+    assert row["budget"] == 1200.5 and row["marche"] == 5000.0
+    assert row["marge_budgetaire_estimee"] == 3799.5
+    assert bool(row["alerte_budget"]) is True
+
+
+def test_normalize_directory_handles_duplicate_alias_columns_and_accents():
+    from core_operations import directory_summary, normalize_directory
+    frame = pd.DataFrame(
+        [["", "Soci\u00e9t\u00e9 Alpha"], ["Beta", ""], ["Societe Alpha", "X"]],
+        columns=["nom", "entreprise"],
+    )
+    out = normalize_directory(frame)
+    assert out["raison_sociale"].tolist() == ["Soci\u00e9t\u00e9 Alpha", "Beta", "Societe Alpha"]
+    assert out["doublon_potentiel"].tolist() == [True, False, True]
+    assert directory_summary(out)["doublons"] == 2
