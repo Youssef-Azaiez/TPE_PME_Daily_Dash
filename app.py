@@ -288,6 +288,18 @@ with tab_dir:
     if ex["plus_gros_impaye"]:
         st.write(f"**Plus gros impayé** : {ex['plus_gros_impaye']['client']} — "
                  f"{ex['plus_gros_impaye']['montant']:,.0f} €".replace(",", " "))
+    weekly_dir = weekly_forecast_with_payroll(filtered, unpaid_invoices, employees)
+    balance_chart = alt.Chart(weekly_dir).mark_area(
+        line={"color": "#2563EB"}, color=alt.Gradient(
+            gradient="linear",
+            stops=[alt.GradientStop(color="#2563EB", offset=0),
+                   alt.GradientStop(color="#DBEAFE", offset=1)],
+            x1=1, x2=1, y1=1, y2=0)).encode(
+        x=alt.X("debut:T", title="Semaine"),
+        y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)),
+        tooltip=["semaine:Q", alt.Tooltip("solde_projete:Q", format=",.0f")])
+    st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines"),
+                    use_container_width=True)
     if ex["alertes"]:
         for alert in ex["alertes"]:
             st.warning(f"⚠️ {alert}")
@@ -317,10 +329,27 @@ with tab_cat:
         tooltip=["category:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"],
     )
     st.altair_chart(chart.properties(height=360), use_container_width=True)
+    charges = cats[cats["total"] < 0].copy()
+    if not charges.empty:
+        donut = alt.Chart(charges).mark_arc(innerRadius=70, outerRadius=130).encode(
+            theta=alt.Theta("abs_total:Q", title="Charges (€)"),
+            color=alt.Color("category:N", title="Catégorie",
+                            scale=alt.Scale(scheme="tableau20")),
+            tooltip=["category:N", alt.Tooltip("abs_total:Q", format=",.0f")])
+        st.altair_chart(donut.properties(height=360, title="Répartition des charges par catégorie"),
+                        use_container_width=True)
     show(cats.drop(columns="abs_total")[["category", "total", "operations"]])
 
 with tab_top:
-    show(top_counterparties(filtered).drop(columns="abs_total")[["counterparty", "total", "operations", "category"]])
+    top = top_counterparties(filtered, n=10)
+    top_chart = alt.Chart(top).mark_bar(cornerRadiusEnd=4).encode(
+        x=alt.X("total:Q", title="Total (€)"),
+        y=alt.Y("counterparty:N", sort="-x", title=""),
+        color=alt.condition(alt.datum.total > 0, alt.value("#16A34A"), alt.value("#DC2626")),
+        tooltip=["counterparty:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"])
+    st.altair_chart(top_chart.properties(height=360, title="Top 10 des contreparties (vert : encaissements, rouge : décaissements)"),
+                    use_container_width=True)
+    show(top.drop(columns="abs_total")[["counterparty", "total", "operations", "category"]])
 
 if tab_prev is not None:
   with tab_prev:
@@ -384,6 +413,13 @@ if tab_imp is not None:
         i2.metric("Montant impayé", f"{summary['overdue_amount']:,.0f} €")
         i3.metric("À encaisser sous 30 jours", f"{summary['upcoming_30d_amount']:,.0f} €")
         st.subheader("Impayés par client")
+        if len(summary["by_client"]):
+            pie = alt.Chart(summary["by_client"]).mark_arc(innerRadius=60, outerRadius=120).encode(
+                theta=alt.Theta("total:Q", title="Impayé (€)"),
+                color=alt.Color("client:N", title="Client", scale=alt.Scale(scheme="category10")),
+                tooltip=["client:N", alt.Tooltip("total:Q", format=",.0f"), "factures:Q"])
+            st.altair_chart(pie.properties(height=340, title="Part de chaque client dans les impayés"),
+                            use_container_width=True)
         show(summary["by_client"])
         st.subheader("Factures en retard, de la plus ancienne à la plus récente")
         show(summary["overdue"])
@@ -423,6 +459,13 @@ if tab_sal is not None:
                 st.success("Aucune alerte : pas de fin de contrat proche ni de période d'essai en cours.")
             else:
                 show(alerts)
+            by_poste = employees.groupby("poste")["salaire_brut"].sum().reset_index()
+            payroll_pie = alt.Chart(by_poste).mark_arc(innerRadius=60, outerRadius=120).encode(
+                theta=alt.Theta("salaire_brut:Q", title="Masse salariale brute (€)"),
+                color=alt.Color("poste:N", title="Poste", scale=alt.Scale(scheme="tableau10")),
+                tooltip=["poste:N", alt.Tooltip("salaire_brut:Q", format=",.0f")])
+            st.altair_chart(payroll_pie.properties(height=340, title="Masse salariale brute par poste"),
+                            use_container_width=True)
             st.caption("L'historique complet des actions est dans l'onglet 🕘 Historique.")
             st.subheader("Effectif (données sensibles masquées)")
             display = employees.copy()
@@ -441,6 +484,20 @@ if tab_ch is not None:
             ch2.metric("Reste à encaisser", f"{analysis['reste_a_encaisser'].sum():,.0f} €".replace(",", " "))
             ch3.metric("Trésorerie bloquée (encaissements + retenues)",
                        f"{analysis['tresorerie_bloquee'].sum():,.0f} €".replace(",", " "))
+            chantier_long = analysis.melt(
+                id_vars="chantier", value_vars=["facture", "reste_a_facturer"],
+                var_name="part", value_name="montant")
+            chantier_long["part"] = chantier_long["part"].map(
+                {"facture": "Déjà facturé", "reste_a_facturer": "Reste à facturer"})
+            stacked = alt.Chart(chantier_long).mark_bar(cornerRadiusEnd=3).encode(
+                x=alt.X("montant:Q", title="Montant du marché (€)", stack="zero"),
+                y=alt.Y("chantier:N", sort="-x", title=""),
+                color=alt.Color("part:N", title="",
+                                scale=alt.Scale(domain=["Déjà facturé", "Reste à facturer"],
+                                                range=["#2563EB", "#93C5FD"])),
+                tooltip=["chantier:N", "part:N", alt.Tooltip("montant:Q", format=",.0f")])
+            st.altair_chart(stacked.properties(height=340, title="Avancement de facturation par chantier"),
+                            use_container_width=True)
             show(analysis.rename(columns={"facture": "facture_ch"})[["chantier", "tresorerie_bloquee",
                  "reste_a_facturer", "reste_a_encaisser", "client", "marche", "facture_ch",
                  "encaisse", "retenue", "avancement", "pct_facture"]])
