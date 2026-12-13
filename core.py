@@ -90,7 +90,11 @@ def parse_amount(value):
     raw = str(value).strip().replace("\u202f", "").replace("\u00a0", "").replace(" ", "")
     if not raw:
         return float("nan")
+    # Normalize Unicode minus and typographic dashes before parsing.
+    raw = raw.translate({0x2212: "-", 0x2013: "-", 0x2014: "-"})
     negative = raw.startswith("(") and raw.endswith(")")
+    if raw.endswith("-") and not raw.startswith("-"):
+        negative, raw = True, raw[:-1]
     raw = raw.strip("()").replace("€", "").replace("$", "").replace("£", "").replace("'", "")
     if "," in raw and "." in raw:
         if raw.rfind(",") > raw.rfind("."):
@@ -120,13 +124,31 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
             raise KeyError(f"Colonne introuvable pour « {target} » (attendu : {', '.join(aliases)})")
         mapping[col] = target
     df = df.rename(columns=mapping)[["counterparty", "amount", "date"]]
-    df = df.dropna(subset=["counterparty", "amount"])
-    df["counterparty"] = df["counterparty"].astype(str).str.strip()
-    df["amount"] = df["amount"].map(parse_amount)
-    df["date"] = _date_series(df["date"])
-    df = df.dropna(subset=["amount", "date"])
+    raw_amount, raw_date = df["amount"].copy(), df["date"].copy()
+    df["counterparty"] = df["counterparty"].fillna("").astype(str).str.strip()
+    df["amount"] = raw_amount.map(parse_amount)
+    df["date"] = _date_series(raw_date)
+    invalid_amount = df["amount"].isna()
+    invalid_date = df["date"].isna()
+    invalid_counterparty = df["counterparty"].eq("")
+    invalid = invalid_amount | invalid_date | invalid_counterparty
+    rejected = df.loc[invalid, ["counterparty"]].assign(
+        montant_brut=raw_amount[invalid],
+        date_brute=raw_date[invalid],
+        motif=[
+            ", ".join(reason for flag, reason in (
+                (bool(a), "montant illisible"),
+                (bool(d), "date illisible"),
+                (bool(p), "contrepartie absente"),
+            ) if flag)
+            for a, d, p in zip(invalid_amount[invalid], invalid_date[invalid], invalid_counterparty[invalid])
+        ],
+    )
+    df = df.loc[~invalid].copy()
     df["category"] = [categorize(cp, amt, rules) for cp, amt in zip(df["counterparty"], df["amount"])]
-    return df.sort_values("date").reset_index(drop=True)
+    out = df.sort_values("date").reset_index(drop=True)
+    out.attrs["rejected_rows"] = rejected.reset_index(drop=True).to_dict("records")
+    return out
 
 
 def kpis(df: pd.DataFrame) -> dict:
@@ -294,14 +316,18 @@ def forecast_with_schedule(df: pd.DataFrame, invoices: pd.DataFrame | None = Non
 
 def merge_accounts(frames: dict[str, pd.DataFrame], rules: dict | None = None) -> pd.DataFrame:
     """Consolide plusieurs exports bancaires (multi-comptes)."""
-    parts = []
+    parts, rejected = [], []
     for account, raw in frames.items():
         part = preprocess(raw, rules)
         part["account"] = account
+        rejected.extend({**row, "account": account} for row in part.attrs.get("rejected_rows", []))
+        part.attrs = {}
         parts.append(part)
     if not parts:
         raise ValueError("Aucun compte à consolider")
-    return pd.concat(parts, ignore_index=True).sort_values("date").reset_index(drop=True)
+    out = pd.concat(parts, ignore_index=True).sort_values("date").reset_index(drop=True)
+    out.attrs["rejected_rows"] = rejected
+    return out
 
 
 def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
