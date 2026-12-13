@@ -313,3 +313,15 @@ def test_payroll_is_not_double_counted_in_historical_outflows():
     }))
     result = weekly_forecast(df, weeks=1, today="2026-12-10")
     assert result.iloc[0]["decaissements_moyens"] > -1000
+
+
+def test_production_auth_fails_closed_without_configured_users():
+    from auth import load_users
+    with pytest.raises(RuntimeError):
+        load_users({}, environment="production")
+
+
+def test_password_hash_validation_handles_malformed_values():
+    from auth import verify_password
+    assert not verify_password("anything", "not-a-valid-hash")
+    assert not verify_password("anything", "pbkdf2_sha256$99999999$00$00")
