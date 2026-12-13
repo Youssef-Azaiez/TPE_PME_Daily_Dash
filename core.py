@@ -203,7 +203,7 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
     for col in ("amount", "paid_amount"):
         if col in df.columns:
             df[col] = pd.to_numeric(
-                df[col].astype(str).str.replace("\\u202f", "", regex=False)
+                df[col].astype(str).str.replace("\u202f", "", regex=False)
                 .str.replace(" ", "", regex=False).str.replace(",", ".", regex=False),
                 errors="coerce",
             )
@@ -423,19 +423,26 @@ def health_indicators(df: pd.DataFrame, invoices: pd.DataFrame | None = None, to
             "retard_moyen_jours": dso}
 
 def period_delta(df: pd.DataFrame, start, end) -> dict:
-    """Variation des encaissements/décaissements vs la période précédente de même durée."""
-    start, end = pd.Timestamp(start), pd.Timestamp(end)
-    length = end - start
-    current = df[(df["date"] >= start) & (df["date"] <= end)]
-    previous = df[(df["date"] >= start - length) & (df["date"] < start)]
+    """Compare deux périodes de même durée, bornes inclusives."""
+    start, end = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
+    end_exclusive = end + pd.Timedelta(days=1)
+    length = end_exclusive - start
+    previous_start = start - length
+    current = df[(df["date"] >= start) & (df["date"] < end_exclusive)]
+    previous = df[(df["date"] >= previous_start) & (df["date"] < start)]
+
     def totals(frame):
         return (float(frame.loc[frame["amount"] > 0, "amount"].sum()),
                 float(frame.loc[frame["amount"] < 0, "amount"].sum()))
+
     cur_in, cur_out = totals(current)
     prev_in, prev_out = totals(previous)
-    pct = lambda cur, prev: round((cur - prev) / abs(prev) * 100, 1) if prev else None
-    return {"encaissements_pct": pct(cur_in, prev_in), "decaissements_pct": pct(abs(cur_out), abs(prev_out))}
 
+    def pct(current_value, previous_value):
+        return round((current_value - previous_value) / abs(previous_value) * 100, 1) if previous_value else None
+
+    return {"encaissements_pct": pct(cur_in, prev_in),
+            "decaissements_pct": pct(abs(cur_out), abs(prev_out))}
 
 # --- Fiches salariés : validation et masse salariale ---
 
@@ -578,11 +585,10 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
                                  opening_balance: float = 0.0) -> pd.DataFrame:
     """Prévision 13 semaines incluant la paie comme décaissement programmé.
 
-    Le coût employeur mensuel est réparti sur les semaines contenant le
-    28 du mois (jour de paie usuel). Les salaires déjà présents dans
-    l'historique bancaire restent dans la moyenne : en usage réel,
-    exclure la catégorie salaires de l'historique pour éviter le double
-    comptage, l'app l'indique.
+    Le coût employeur estimé est réparti sur les semaines contenant le
+    28 du mois (hypothèse de démonstration). Les mouvements classés dans
+    « Salaires et charges sociales » sont exclus de la moyenne historique
+    par weekly_forecast afin d'éviter le double comptage avec cette estimation.
     """
     base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance)
     if employees is None or not len(employees):
@@ -593,7 +599,7 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
     payroll = []
     for _, row in base.iterrows():
         start, end = row["debut"], row["debut"] + pd.Timedelta(weeks=1)
-        paydays = [d for d in pd.date_range(start, end, freq="D") if d.day == 28]
+        paydays = [d for d in pd.date_range(start, end - pd.Timedelta(days=1), freq="D") if d.day == 28]
         payroll.append(-monthly_cost if paydays else 0.0)
     base["paie_programmee"] = payroll
     base["flux_net"] = (base["flux_net"] + base["paie_programmee"]).round(2)
