@@ -49,8 +49,8 @@ def parse_date(value):
 def _date_series(series: pd.Series) -> pd.Series:
     return series.map(parse_date)
 
-def load_rules(path: str | Path = "rules.json") -> dict:
-    p = Path(path)
+def load_rules(path: str | Path | None = None) -> dict:
+    p = Path(path) if path is not None else Path(__file__).resolve().parent / "rules.json"
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -80,6 +80,51 @@ def _find_column(df: pd.DataFrame, aliases: list[str]) -> str | None:
     return None
 
 
+
+def parse_amount(value):
+    """Convertit les montants FR/EN en nombre sans confondre séparateurs."""
+    if pd.isna(value):
+        return float("nan")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    raw = str(value).strip().replace("\u202f", "").replace("\u00a0", "").replace(" ", "")
+    if not raw:
+        return float("nan")
+    # Normalize Unicode minus and typographic dashes before parsing.
+    raw = raw.translate({0x2212: "-", 0x2013: "-", 0x2014: "-"})
+    negative = raw.startswith("(") and raw.endswith(")")
+    if raw.endswith("-") and not raw.startswith("-"):
+        negative, raw = True, raw[:-1]
+    raw = raw.strip("()").replace("€", "").replace("$", "").replace("£", "").replace("'", "")
+    if "," in raw and "." in raw:
+        if raw.rfind(",") > raw.rfind("."):
+            raw = raw.replace(".", "").replace(",", ".")
+        else:
+            raw = raw.replace(",", "")
+    elif "," in raw:
+        tail = raw.rsplit(",", 1)[-1]
+        # Avec un seul séparateur et trois chiffres après, on privilégie
+        # le séparateur de milliers (ex. 1,234 -> 1234).
+        raw = raw.replace(",", "." if len(tail) in (1, 2) else "")
+    elif "." in raw:
+        if raw.count(".") > 1:
+            parts = raw.split(".")
+            # Plusieurs groupes de trois chiffres correspondent aux milliers.
+            if all(len(part) == 3 for part in parts[1:]):
+                raw = "".join(parts)
+            else:
+                raw = "".join(parts[:-1]) + "." + parts[-1]
+        else:
+            tail = raw.rsplit(".", 1)[-1]
+            # Même règle pour le format anglophone (ex. 1.234 -> 1234).
+            raw = raw.replace(".", "" if len(tail) == 3 else ".")
+    try:
+        amount = float(raw)
+        return -amount if negative else amount
+    except ValueError:
+        return float("nan")
+
+
 def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
@@ -90,16 +135,31 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
             raise KeyError(f"Colonne introuvable pour « {target} » (attendu : {', '.join(aliases)})")
         mapping[col] = target
     df = df.rename(columns=mapping)[["counterparty", "amount", "date"]]
-    df = df.dropna(subset=["counterparty", "amount"])
-    df["counterparty"] = df["counterparty"].astype(str).str.strip()
-    df["amount"] = pd.to_numeric(
-        df["amount"].astype(str).str.replace("\u202f", "").str.replace(" ", "").str.replace(",", "."),
-        errors="coerce",
+    raw_amount, raw_date = df["amount"].copy(), df["date"].copy()
+    df["counterparty"] = df["counterparty"].fillna("").astype(str).str.strip()
+    df["amount"] = raw_amount.map(parse_amount)
+    df["date"] = _date_series(raw_date)
+    invalid_amount = df["amount"].isna()
+    invalid_date = df["date"].isna()
+    invalid_counterparty = df["counterparty"].eq("")
+    invalid = invalid_amount | invalid_date | invalid_counterparty
+    rejected = df.loc[invalid, ["counterparty"]].assign(
+        montant_brut=raw_amount[invalid],
+        date_brute=raw_date[invalid],
+        motif=[
+            ", ".join(reason for flag, reason in (
+                (bool(a), "montant illisible"),
+                (bool(d), "date illisible"),
+                (bool(p), "contrepartie absente"),
+            ) if flag)
+            for a, d, p in zip(invalid_amount[invalid], invalid_date[invalid], invalid_counterparty[invalid])
+        ],
     )
-    df["date"] = _date_series(df["date"])
-    df = df.dropna(subset=["amount", "date"])
+    df = df.loc[~invalid].copy()
     df["category"] = [categorize(cp, amt, rules) for cp, amt in zip(df["counterparty"], df["amount"])]
-    return df.sort_values("date").reset_index(drop=True)
+    out = df.sort_values("date").reset_index(drop=True)
+    out.attrs["rejected_rows"] = rejected.reset_index(drop=True).to_dict("records")
+    return out
 
 
 def kpis(df: pd.DataFrame) -> dict:
@@ -212,11 +272,7 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
     df = df[keep].copy()
     for col in ("amount", "paid_amount"):
         if col in df.columns:
-            df[col] = pd.to_numeric(
-                df[col].astype(str).str.replace("\u202f", "", regex=False)
-                .str.replace(" ", "", regex=False).str.replace(",", ".", regex=False),
-                errors="coerce",
-            )
+            df[col] = df[col].map(parse_amount)
     df["due_date"] = _date_series(df["due_date"])
     if "status" not in df.columns:
         df["status"] = "à payer"
@@ -271,14 +327,18 @@ def forecast_with_schedule(df: pd.DataFrame, invoices: pd.DataFrame | None = Non
 
 def merge_accounts(frames: dict[str, pd.DataFrame], rules: dict | None = None) -> pd.DataFrame:
     """Consolide plusieurs exports bancaires (multi-comptes)."""
-    parts = []
+    parts, rejected = [], []
     for account, raw in frames.items():
         part = preprocess(raw, rules)
         part["account"] = account
+        rejected.extend({**row, "account": account} for row in part.attrs.get("rejected_rows", []))
+        part.attrs = {}
         parts.append(part)
     if not parts:
         raise ValueError("Aucun compte à consolider")
-    return pd.concat(parts, ignore_index=True).sort_values("date").reset_index(drop=True)
+    out = pd.concat(parts, ignore_index=True).sort_values("date").reset_index(drop=True)
+    out.attrs["rejected_rows"] = rejected
+    return out
 
 
 def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
@@ -820,14 +880,14 @@ def office_expenses(df: pd.DataFrame) -> pd.DataFrame:
                          "Restauration", "Transport et carburant"]
     office = df[df["category"].isin(office_categories) & (df["amount"] < 0)].copy()
     if office.empty:
-        return pd.DataFrame(columns=["poste", "total", "moyenne_mensuelle", "dernier_mois", "tendance_pct"])
+        return pd.DataFrame(columns=["poste_depense", "total", "moyenne_mensuelle", "dernier_mois", "tendance_pct"])
     office["month"] = office["date"].dt.to_period("M")
     rows = []
     for poste, group in office.groupby("category"):
         monthly = group.groupby("month")["amount"].sum()
         avg = float(monthly.mean())
         last = float(monthly.iloc[-1])
-        rows.append({"poste": poste, "total": round(float(group["amount"].sum()), 2),
+        rows.append({"poste_depense": poste, "total": round(float(group["amount"].sum()), 2),
                      "moyenne_mensuelle": round(avg, 2), "dernier_mois": round(last, 2),
                      "tendance_pct": round((abs(last) - abs(avg)) / abs(avg) * 100, 1) if avg else 0})
     return pd.DataFrame(rows).sort_values("total").reset_index(drop=True)

@@ -2,9 +2,9 @@ name: quality-gates
 
 on:
   push:
-    branches: [main, "hardening/**"]
+    branches: [main, "hardening/**", "feature/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "hardening/**"]
   workflow_dispatch:
 
 permissions:
@@ -28,8 +28,8 @@ jobs:
       - name: Compile
         run: python -m compileall -q .
       - name: Lint core and tests
-        run: ruff check core.py auth.py tests --select E4,E7,E9,F
+        run: ruff check app.py core.py core_operations.py auth.py tests --select E4,E7,E9,F
       - name: Unit tests
         run: PYTHONPATH=. pytest -q
       - name: Static security scan
-        run: bandit -q -r auth.py core.py -ll -s B105
+        run: bandit -q -r app.py auth.py core.py core_operations.py -ll -s B105

@@ -25,6 +25,16 @@ Prototype personnel de démonstration destiné à tester des flux de trésorerie
 - Pour tester avec des données personnelles, privilégiez une exécution locale sur un appareil maîtrisé et des fichiers expurgés. Ne réutilisez pas les données d'un employeur sans autorisation explicite.
 - L'absence de persistance en base ne signifie pas absence de transmission à l'hébergeur.
 
+## Lancement local simplifié (Windows)
+
+Depuis PowerShell, après avoir cloné le dépôt et choisi la branche de travail :
+
+```powershell
+.\run_local.ps1
+```
+
+Le script crée l'environnement virtuel s'il manque, installe les dépendances puis lance Streamlit en mode développement. Pour ne pas réinstaller les dépendances à chaque fois : ` .\run_local.ps1 -SkipInstall `.
+
 ## Lancer localement en mode démonstration
 
 PowerShell :
@@ -75,6 +85,13 @@ GitHub Actions exécute compilation, lint, tests et analyse statique sur les bra
 | `tests/test_core.py` | Tests unitaires et régressions |
 | `SECURITY.md` | Modèle de menace et limites |
 | `docs/PUBLIC_RELEASE_CHECKLIST.md` | Conditions avant ouverture publique |
+
+## Modules opérationnels locaux
+
+- Répertoires clients et fournisseurs : import CSV/XLSX, contrôle des emails et doublons potentiels, export CSV.
+- Contrôle des coûts par chantier : budget, engagements, factures fournisseurs, paiements, reste à payer et écart budgétaire.
+- Les répertoires importés sont traités en mémoire. Les exports sont déclenchés explicitement par téléchargement ; aucune persistance automatique n'est mise en place.
+- Les marges affichées sont des estimations de pilotage fondées sur le marché et le budget de coûts, pas des marges comptables certifiées.
 
 ## Limites connues
 
