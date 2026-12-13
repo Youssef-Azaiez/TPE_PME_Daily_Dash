@@ -2,6 +2,8 @@
 import re
 import pandas as pd
 
+from core import normalize, parse_amount
+
 CLIENT_COLUMNS = ["raison_sociale", "contact", "email", "telephone", "ville", "delai_paiement_jours", "statut"]
 SUPPLIER_COLUMNS = CLIENT_COLUMNS + ["categorie"]
 
@@ -12,7 +14,15 @@ def _normalise_headers(frame):
     aliases = {"société": "raison_sociale", "societe": "raison_sociale", "entreprise": "raison_sociale",
                "nom": "raison_sociale", "téléphone": "telephone", "tel": "telephone",
                "delai_de_paiement": "delai_paiement_jours", "délai_de_paiement": "delai_paiement_jours"}
-    return out.rename(columns={col: aliases.get(col, col) for col in out.columns})
+    out = out.rename(columns={col: aliases.get(col, col) for col in out.columns})
+    if out.columns.duplicated().any():
+        merged = {}
+        for name in dict.fromkeys(out.columns):
+            block = out.loc[:, out.columns == name]
+            merged[name] = block.iloc[:, 0] if block.shape[1] == 1 else (
+                block.replace("", pd.NA).bfill(axis=1).iloc[:, 0])
+        out = pd.DataFrame(merged)
+    return out
 
 
 def normalize_directory(frame, party_type="client"):
@@ -31,7 +41,7 @@ def normalize_directory(frame, party_type="client"):
     out["email"] = out["email"].fillna("").astype(str).str.strip().str.lower()
     out["email_valide"] = out["email"].eq("") | out["email"].str.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     out["delai_paiement_jours"] = pd.to_numeric(out["delai_paiement_jours"], errors="coerce")
-    out["doublon_potentiel"] = out["raison_sociale"].str.casefold().duplicated(keep=False)
+    out["doublon_potentiel"] = out["raison_sociale"].map(normalize).duplicated(keep=False)
     return out.reset_index(drop=True)
 
 
@@ -59,7 +69,7 @@ def chantier_cost_control(frame):
     out["chantier"] = out["chantier"].fillna("").astype(str).str.strip()
     out = out[out["chantier"] != ""].copy()
     for col in ("budget", "engage", "facture", "paye", "marche"):
-        out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0).clip(lower=0)
+        out[col] = out[col].map(parse_amount).fillna(0.0).clip(lower=0)
     grouped = out.groupby("chantier", as_index=False).agg(
         budget=("budget", "sum"), engage=("engage", "sum"),
         factures_fournisseurs=("facture", "sum"), paye=("paye", "sum"),
