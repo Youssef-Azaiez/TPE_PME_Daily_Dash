@@ -210,6 +210,11 @@ if uploaded:
                                    + ", ".join(f"{k} → {v}" for k, v in detected.items()))
         df = merge_accounts(frames, rules) if len(frames) > 1 else preprocess(next(iter(frames.values())), rules)
         audit("Import bancaire", f"{len(uploaded)} fichier(s), {len(df)} ligne(s)")
+        rejected = pd.DataFrame(df.attrs.get("rejected_rows", []))
+        if not rejected.empty:
+            st.warning(f"{len(rejected)} ligne(s) ignorée(s) : montant, date ou contrepartie illisible/absente. Les totaux ne les incluent pas.")
+            with st.expander("Voir les lignes ignorées"):
+                st.dataframe(rejected, use_container_width=True, hide_index=True)
         if len(frames) > 1:
             st.info(f"{len(frames)} comptes consolidés : {', '.join(frames)}")
     except Exception as e:  # noqa: BLE001
