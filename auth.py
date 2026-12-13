@@ -8,6 +8,7 @@ qu'à tester l'application avec des données fictives.
 import hashlib
 import hmac
 import os
+from datetime import datetime, timezone
 
 ROLES = {
     "admin": {"dashboard", "prevision", "impayes", "salaries", "admin"},
@@ -114,8 +115,6 @@ def session_expired(last_activity: float, now: float) -> bool:
 
 
 # --- Journal d'audit : historique des actions par utilisateur ---
-
-from datetime import datetime, timezone
 
 
 def log_action(audit: list, username: str, role: str, action: str, detail: str = "",
