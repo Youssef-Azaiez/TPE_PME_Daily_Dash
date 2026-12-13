@@ -1,122 +1,94 @@
-# 💰 Dashboard de trésorerie PME
+# PME Pilot — Dashboard de trésorerie et de pilotage BTP
 
-Application Streamlit qui transforme un export bancaire Excel ou CSV en
-tableau de bord de trésorerie lisible en 30 secondes : encaissements,
-décaissements, solde net, flux mensuels, catégories de charges et
-principales contreparties.
+Prototype personnel de démonstration destiné à tester des flux de trésorerie, le recouvrement et des indicateurs de gestion de PME, avec des jeux de données fictifs.
 
-**▶️ Démonstration en ligne : https://dashboard-tresorerie-pme.streamlit.app/**
+> **Statut : prototype personnel / environnement de test. Pas un logiciel comptable, pas un moteur de paie et pas un service public prêt à accueillir des données réelles.**
 
-Conçu à partir d'un besoin réel de gestion administrative et financière
-en PME : suivre la trésorerie sans retraiter l'export bancaire à la main
-dans Excel chaque mois.
+## Fonctionnalités présentes
 
-## Fonctionnalités
+- Import CSV/XLSX et reconnaissance de colonnes.
+- Catégorisation configurable, analyse des encaissements/décaissements et consolidation multi-comptes.
+- Solde d'ouverture explicite ajouté aux mouvements importés.
+- Prévisions indicatives à 30/60/90 jours et sur 13 semaines, scénarios de retard client et de variation des encaissements.
+- Exclusion des mouvements catégorisés « Salaires et charges sociales » de la moyenne historique lorsque la paie est ajoutée séparément.
+- Import de factures avec statuts normalisés : « impayée » n'est pas confondue avec « payée ».
+- Montant restant dû calculé si une colonne « montant réglé » est fournie.
+- Rapprochement simple par montant et nom du client : résultat indicatif, validation humaine requise.
+- Relances textuelles non envoyées automatiquement.
+- Contrôles RH indicatifs et exemples fictifs de chantiers, cautions, achats, documents et échéances.
 
-- **Import flexible** : exports Excel (.xlsx, .xls) et CSV, colonnes
-  reconnues automatiquement (contrepartie, montant, date), y compris
-  les exports de type Qonto.
-- **Catégorisation automatique** par règles de mots-clés modifiables dans
-  [`rules.json`](rules.json) : salaires et charges sociales, impôts,
-  loyer, transport, assurances, énergie et télécoms, sous-traitance…
-- **Indicateurs clés** : total encaissé, total décaissé, solde net,
-  nombre d'opérations, sur la période et les catégories choisies.
-- **Flux mensuels** : encaissements et décaissements par mois, avec
-  courbe de solde cumulé.
-- **Analyse par catégorie et par contrepartie**, export Excel de la
-  sélection filtrée.
-- **Prévision de trésorerie** à 30/60/90 jours à partir du flux net
-  moyen des 3 derniers mois.
-- **Charges récurrentes** détectées automatiquement, avec écart du
-  dernier mois par rapport à la moyenne mensuelle.
-- **Opérations inhabituelles** signalées (montant supérieur à 3 fois
-  la médiane de leur catégorie).
-- **Suivi des impayés** : import des factures clients, montant en
-  retard, impayés par client, échéances des 30 prochains jours.
-- **Prévision intégrant les échéances connues** : les factures à
-  échoir s'ajoutent au flux moyen projeté.
-- **Multi-comptes** : consolidation de plusieurs exports bancaires
-  en une seule vue.
-- **Rapprochement automatique** factures / encaissements bancaires
-  (montant et client), les factures retrouvées sortent des impayés.
-- **Relances clients générées automatiquement**, une lettre par
-  client en retard, ton adapté à l'ancienneté de la dette
-  (courtoise, ferme, mise en demeure), téléchargeable.
-- **Prévision glissante sur 13 semaines avec scénarios** : retard de
-  paiement client, variation d'activité, alerte si le solde projeté
-  devient négatif — le standard des outils payants de cash management.
-- **Indicateurs de santé** : autonomie de trésorerie (runway en mois),
-  retard moyen de paiement, variations vs la période précédente.
-- **Connexion sécurisée et droits d'accès par rôle** : viewer
-  (consultation du tableau de bord), user (+ prévision, impayés et
-  relances), admin (+ fiches salariés). Mots de passe hachés en
-  PBKDF2, comptes définis dans les secrets, jamais dans le code.
-  Comptes de démonstration : `admin / admin-demo`,
-  `user / user-demo`, `viewer / viewer-demo`.
-- **Fiches salariés (admin uniquement)** : effectif, masse salariale,
-  coût employeur estimé, et **contrôle automatique des données** :
-  salaire inférieur au SMIC, ratio net/brut inhabituel, net supérieur
-  au brut, NIR invalide (clé de contrôle) ou en double, IBAN invalide,
-  contrat terminé encore dans l'effectif. NIR et IBAN sont masqués à
-  l'affichage.
-- **Paie intégrée à la prévision** : le coût employeur mensuel est
-  programmé dans la prévision à 13 semaines, avec alertes RH (fins de
-  contrat proches, périodes d'essai à confirmer).
-- **Mode dirigeant** : l'essentiel en 10 secondes — solde, autonomie,
-  solde projeté à 13 semaines, prochaine paie, plus gros impayé, alertes.
-- **Plan de recouvrement** : prochaine action par client selon
-  l'ancienneté de la dette, de la relance courtoise au contentieux.
-- **Trésorerie par chantier** (BTP) : reste à facturer, reste à
-  encaisser, retenues de garantie, trésorerie bloquée par affaire.
-- **Import intelligent** : reconnaissance automatique des colonnes des
-  fichiers importés, rapport affiché à l'utilisateur.
-- **Mode démonstration** intégré, avec 212 transactions, 18 factures et 8 fiches salariés
-  entièrement fictifs sur 12 mois, pour tester sans données réelles.
+## Données et confidentialité
 
-## Confidentialité
+- Les fichiers du dossier `data/` sont fictifs.
+- Ne commitez jamais de relevés réels, IBAN, NIR, bulletins de paie, factures réelles, documents clients ou secrets.
+- Un fichier importé dans une application Streamlit hébergée est transmis au serveur qui exécute l'application, même si le traitement est effectué en mémoire.
+- Pour tester avec des données personnelles, privilégiez une exécution locale sur un appareil maîtrisé et des fichiers expurgés. Ne réutilisez pas les données d'un employeur sans autorisation explicite.
+- L'absence de persistance en base ne signifie pas absence de transmission à l'hébergeur.
 
-Aucune donnée d'entreprise réelle dans ce dépôt. Les règles de
-catégorisation sont génériques et les données de démonstration sont
-fictives. L'application traite le fichier importé dans la session de
-l'utilisateur, sans envoi à un service tiers.
+## Lancer localement en mode démonstration
 
-## Lancer en local
+PowerShell :
 
-```bash
-pip install -r requirements.txt
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt -r requirements-dev.txt
+$env:APP_ENV = "development"
 streamlit run app.py
 ```
 
-Puis cliquez sur « Lancer la démonstration » ou importez votre export.
+Comptes fictifs : `admin / admin-demo`, `user / user-demo`, `viewer / viewer-demo`. Ne déployez pas le mode développement sur une instance publique.
 
-## Tests
+## Garde-fou production
 
-```bash
-pip install pytest
-pytest tests -q
+Définissez `APP_ENV=production` et configurez les comptes dans les secrets Streamlit. Exemple :
+
+```toml
+[users.admin]
+password_hash = "pbkdf2_sha256$600000$<salt-hex>$<digest-hex>"
+role = "admin"
 ```
 
-La logique métier (catégorisation, nettoyage, indicateurs, flux
-mensuels) est isolée dans [`core.py`](core.py) et testée
-indépendamment de l'interface.
+Le hash doit être généré avec `auth.hash_password`, jamais écrit en clair dans le dépôt. Cette authentification minimale ne rend pas l'application prête à la production : MFA, stockage persistant, isolation des organisations, journalisation durable, gestion des sessions et revue de sécurité restent à implémenter.
+
+## Tests et qualité
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m compileall -q .
+ruff check core.py auth.py tests
+pytest -q
+bandit -q -r auth.py core.py -ll -s B105
+```
+
+GitHub Actions exécute compilation, lint, tests et analyse statique sur les branches de travail et les Pull Requests vers `main`.
 
 ## Structure
 
 | Fichier | Rôle |
 |---|---|
 | `app.py` | Interface Streamlit |
-| `core.py` | Logique métier testable |
-| `rules.json` | Règles de catégorisation modifiables |
-| `data/demo_transactions.csv` | Données fictives de démonstration |
-| `tests/test_core.py` | Tests unitaires |
+| `core.py` | Calculs métier |
+| `auth.py` | Authentification minimale et rôles |
+| `demo_pilotage.py` | Jeux de démonstration fictifs |
+| `data/` | Jeux de données fictifs |
+| `tests/test_core.py` | Tests unitaires et régressions |
+| `SECURITY.md` | Modèle de menace et limites |
+| `docs/PUBLIC_RELEASE_CHECKLIST.md` | Conditions avant ouverture publique |
 
-## Pistes d'évolution
+## Limites connues
 
-- Rapprochement avec les factures clients et suivi des impayés
-- Prévision affinée intégrant les échéances connues (factures à échoir)
-- Import multi-comptes et consolidation
+1. Pas de base de données ni de persistance multi-utilisateur.
+2. Pas d'isolation multi-tenant : plusieurs entreprises ne doivent pas utiliser cette version comme un SaaS.
+3. Pas de connexion bancaire automatique ni d'API bancaire.
+4. Le solde d'ouverture est saisi manuellement et n'est pas vérifié auprès de la banque.
+5. Les prévisions sont des estimations et doivent être validées.
+6. Le rapprochement est heuristique et peut manquer des paiements partiels.
+7. Le module RH est indicatif, non destiné à la paie ni au traitement de NIR en production.
+8. Les modules documentaires BTP reposent encore sur des exemples en mémoire.
+9. Le journal d'audit et la limitation de tentatives sont liés à la session.
+10. Pas de MFA, de chiffrement applicatif des fichiers, de sauvegardes ni de procédure de restauration.
 
----
+Voir [la checklist avant ouverture publique](docs/PUBLIC_RELEASE_CHECKLIST.md).
 
-Projet personnel de Youssef Azaiez — gestion administrative et
-financière, back-office et systèmes d'information.
+Projet personnel — Youssef Azaiez.
