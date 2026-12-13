@@ -323,7 +323,8 @@ with tab_dir:
         st.success("Aucune alerte : trésorerie saine sur l'horizon de prévision.")
 
 with tab_flux:
-    monthly = monthly_cashflow(filtered, opening_balance=opening_balance)
+    period_opening_balance = opening_balance + float(df.loc[df["date"] < start, "amount"].sum())
+    monthly = monthly_cashflow(filtered, opening_balance=period_opening_balance)
     long = monthly.melt(id_vars="month", value_vars=["encaissements", "decaissements"], var_name="flux", value_name="montant")
     bars = alt.Chart(long).mark_bar().encode(
         x=alt.X("month:T", title="Mois"), y=alt.Y("montant:Q", title="€"),
