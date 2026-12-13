@@ -43,17 +43,33 @@ DEMO_USERS = {
 }
 
 
-def load_users(secrets: dict | None = None) -> dict:
+def load_users(secrets: dict | None = None, environment: str | None = None) -> dict:
+    """Charge les comptes configurés. Les comptes de démo sont interdits en production."""
+    environment = (environment or os.getenv("APP_ENV", "development")).strip().lower()
     if secrets and "users" in secrets:
-        return {name: {"password_hash": cfg["password_hash"], "role": cfg.get("role", "viewer")}
-                for name, cfg in secrets["users"].items()}
+        users = {}
+        for name, cfg in secrets["users"].items():
+            role = cfg.get("role", "viewer")
+            password_hash = cfg.get("password_hash", "")
+            if role not in ROLES or not isinstance(password_hash, str) or not password_hash.startswith("pbkdf2$"):
+                raise ValueError(f"Configuration utilisateur invalide pour {name!r}")
+            users[name.strip().lower()] = {"password_hash": password_hash, "role": role}
+        if not users:
+            raise RuntimeError("Aucun utilisateur configuré.")
+        return users
+    if environment == "production":
+        raise RuntimeError("Configuration de production invalide : [users] doit être défini dans les secrets.")
     return DEMO_USERS
 
 
 def authenticate(users: dict, username: str, password: str) -> str | None:
     """Retourne le rôle si les identifiants sont valides, sinon None."""
     record = users.get(username.strip().lower())
-    if record and verify_password(password, record["password_hash"]):
+    if not record:
+        # Coût PBKDF2 comparable pour limiter les différences temporelles évidentes.
+        verify_password(password, DEMO_USERS["viewer"]["password_hash"])
+        return None
+    if verify_password(password, record["password_hash"]):
         return record["role"]
     return None
 
