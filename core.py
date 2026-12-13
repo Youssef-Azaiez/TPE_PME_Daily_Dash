@@ -36,6 +36,19 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.lower()).strip()
 
 
+def parse_date(value):
+    """Parse ISO et formats de date français sans inverser jour et mois."""
+    if pd.isna(value) or str(value).strip() == "":
+        return pd.NaT
+    raw = str(value).strip()
+    if re.match(r"^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}", raw):
+        return pd.to_datetime(raw, errors="coerce", yearfirst=True, dayfirst=False)
+    return pd.to_datetime(raw, errors="coerce", dayfirst=True)
+
+
+def _date_series(series: pd.Series) -> pd.Series:
+    return series.map(parse_date)
+
 def load_rules(path: str | Path = "rules.json") -> dict:
     p = Path(path)
     if p.exists():
@@ -83,10 +96,7 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
         df["amount"].astype(str).str.replace("\u202f", "").str.replace(" ", "").str.replace(",", "."),
         errors="coerce",
     )
-    parsed = pd.to_datetime(df["date"], errors="coerce")
-    if parsed.isna().mean() > 0.5:  # format européen probable (jj/mm/aaaa)
-        parsed = pd.to_datetime(df["date"], errors="coerce", dayfirst=True)
-    df["date"] = parsed
+    df["date"] = _date_series(df["date"])
     df = df.dropna(subset=["amount", "date"])
     df["category"] = [categorize(cp, amt, rules) for cp, amt in zip(df["counterparty"], df["amount"])]
     return df.sort_values("date").reset_index(drop=True)
@@ -207,8 +217,7 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
                 .str.replace(" ", "", regex=False).str.replace(",", ".", regex=False),
                 errors="coerce",
             )
-    parsed = pd.to_datetime(df["due_date"], errors="coerce", dayfirst=True)
-    df["due_date"] = parsed
+    df["due_date"] = _date_series(df["due_date"])
     if "status" not in df.columns:
         df["status"] = "à payer"
     if "invoice" not in df.columns:
@@ -498,10 +507,7 @@ def preprocess_employees(df: pd.DataFrame) -> pd.DataFrame:
         df[col] = pd.to_numeric(df[col].astype(str).str.replace(" ", "").str.replace(",", "."),
                                 errors="coerce")
     for col in ("date_entree", "date_fin", "date_fin_essai"):
-        parsed = pd.to_datetime(df[col], errors="coerce")
-        if parsed.isna().mean() > 0.5:
-            parsed = pd.to_datetime(df[col], errors="coerce", dayfirst=True)
-        df[col] = parsed
+        df[col] = _date_series(df[col])
     return df[list(EMPLOYEE_ALIASES)].reset_index(drop=True)
 
 
