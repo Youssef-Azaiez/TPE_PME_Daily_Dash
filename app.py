@@ -138,13 +138,22 @@ if not role:
         main_user = st.text_input("Identifiant", key="main_user")
         main_pwd = st.text_input("Mot de passe", type="password", key="main_pwd")
         if st.button("Se connecter", type="primary", use_container_width=True):
-            main_role = authenticate(users, main_user, main_pwd)
-            if main_role:
-                st.session_state["role"] = main_role
-                st.session_state["username"] = main_user.strip().lower()
-                st.rerun()
+            attempt_state = st.session_state.get("attempts", {"failures": 0, "locked_until": 0})
+            if is_locked(attempt_state, time.time()):
+                st.error("Trop de tentatives : connexion verrouillée 5 minutes.")
             else:
-                st.error("Identifiants incorrects.")
+                main_role = authenticate(users, main_user, main_pwd)
+                st.session_state["attempts"] = register_attempt(attempt_state, bool(main_role), time.time())
+                log_action(st.session_state.setdefault("audit", []),
+                           main_user.strip().lower(), main_role or "-",
+                           "Connexion réussie" if main_role else "Échec de connexion")
+                if main_role:
+                    st.session_state["role"] = main_role
+                    st.session_state["username"] = main_user.strip().lower()
+                    st.session_state["last_activity"] = time.time()
+                    st.rerun()
+                else:
+                    st.error("Identifiants incorrects.")
     with col_demo:
         st.subheader("Comptes de démonstration")
         st.markdown("- **admin** / admin-demo : accès complet, fiches salariés\n"
