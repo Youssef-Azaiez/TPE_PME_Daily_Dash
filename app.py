@@ -4,6 +4,7 @@ Importez un export bancaire Excel ou CSV, ou lancez la démonstration
 avec des données entièrement fictives.
 """
 import io
+import os
 import time
 
 import altair as alt
@@ -26,15 +27,7 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
 st.title("💰 Dashboard de trésorerie PME")
-st.caption(
-    "Confidentialité : les fichiers importés sont traités dans votre session uniquement, "
-    "jamais stockés ni transmis à un tiers. Données de démonstration 100 % fictives. "
-)
-st.caption(
-    "Analysez vos flux bancaires : encaissements, décaissements, solde, "
-    "catégories de charges et principales contreparties. "
-    "Vos données restent dans votre session, rien n'est envoyé à un serveur tiers."
-)
+st.caption("Mode personnel de test : privilégiez les données fictives. Les fichiers sont transmis au serveur qui exécute l'application pour être traités en mémoire ; ne considérez pas cet hébergement de démonstration comme adapté aux données bancaires ou RH sensibles.")
 
 LABELS = {
     "month": "Mois", "encaissements": "Encaissements (€)", "decaissements": "Décaissements (€)",
@@ -101,10 +94,16 @@ def audit(action, detail=""):
 rules = load_rules()
 
 # --- Connexion sécurisée et droits d'accès ---
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 try:
-    users = load_users(dict(st.secrets))
-except Exception:  # noqa: BLE001 - pas de secrets définis : comptes de démonstration
-    users = load_users()
+    configured_secrets = dict(st.secrets)
+except Exception:  # secrets absents en environnement local
+    configured_secrets = {}
+try:
+    users = load_users(configured_secrets, environment=APP_ENV)
+except (RuntimeError, ValueError) as exc:
+    st.error(f"Configuration d'authentification invalide : {exc}")
+    st.stop()
 with st.sidebar:
     st.header("🔐 Connexion")
     if st.session_state.get("role"):
@@ -134,8 +133,8 @@ with st.sidebar:
                     st.rerun()
                 else:
                     st.error("Identifiants incorrects.")
-        st.caption("Démonstration : admin / admin-demo, user / user-demo, viewer / viewer-demo. "
-                   "En production, les comptes se définissent dans les secrets, jamais dans le code.")
+        if APP_ENV != "production" and not configured_secrets.get("users"):
+            st.caption("Comptes de démonstration : admin / admin-demo, user / user-demo, viewer / viewer-demo. Données fictives uniquement.")
 role = st.session_state.get("role")
 if role and session_expired(st.session_state.get("last_activity", 0), time.time()):
     st.session_state.pop("role", None)
@@ -178,22 +177,37 @@ if not role:
 
 with st.sidebar:
     st.header("📂 Données")
-    uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"],
-                                accept_multiple_files=True)
+    uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"], accept_multiple_files=True, max_upload_size=10)
     invoices_file = st.file_uploader("Factures clients (optionnel, pour les impayés)",
-                                     type=["xlsx", "xls", "csv"])
+                                     type=["xlsx", "xls", "csv"], max_upload_size=10)
     employees_file = None
     if can(role, "salaries"):
         employees_file = st.file_uploader("Fiches salariés (admin uniquement)",
                                           type=["xlsx", "xls", "csv"])
     demo = st.button("▶️ Lancer la démonstration (données fictives)", use_container_width=True)
+    opening_balance = st.number_input(
+        "Solde d'ouverture (€)",
+        value=0.0,
+        help="Solde bancaire total juste avant la première opération importée. Pour plusieurs comptes, saisissez la somme de leurs soldes d'ouverture.",
+    )
+    st.caption("Les prévisions utilisent ce solde d'ouverture + les mouvements importés. Ne saisissez pas le solde actuel si les mouvements importés le couvrent déjà.")
     st.markdown(
         "**Colonnes attendues** : contrepartie, montant, date. "
         "Les exports Qonto et la plupart des banques sont reconnus automatiquement."
     )
 
 def read_table(file):
-    return pd.read_csv(file, sep=None, engine="python") if file.name.endswith(".csv") else pd.read_excel(file)
+    """Lit un fichier contrôlé, avec limite de taille et extension explicite."""
+    if getattr(file, "size", 0) > 10 * 1024 * 1024:
+        raise ValueError("Fichier trop volumineux (maximum 10 Mo).")
+    suffix = file.name.rsplit(".", 1)[-1].lower() if "." in file.name else ""
+    if suffix == "csv":
+        return pd.read_csv(file, sep=None, engine="python", on_bad_lines="error")
+    if suffix == "xlsx":
+        return pd.read_excel(file, engine="openpyxl")
+    if suffix == "xls":
+        raise ValueError("Le format .xls ancien n'est pas activé dans cette version. Enregistrez le fichier au format .xlsx ou .csv.")
+    raise ValueError("Format de fichier non pris en charge.")
 
 
 df = None
@@ -202,9 +216,13 @@ employees = None
 chantiers = None
 if uploaded:
     try:
-        frames = {f.name.rsplit(".", 1)[0]: read_table(f) for f in uploaded}
+        frames = {}
+        for index, file in enumerate(uploaded, start=1):
+            base_name = file.name.rsplit(".", 1)[0]
+            account_name = base_name if base_name not in frames else f"{base_name} ({index})"
+            frames[account_name] = read_table(file)
         for f in uploaded:
-            audit("Import bancaire", f.name)
+            audit("Import bancaire", f"{len(uploaded)} fichier(s), {len(df) if df is not None else 0} ligne(s)")
         for name, frame in frames.items():
             detected = detect_columns(frame)
             if detected:
@@ -262,7 +280,7 @@ if invoices is not None and len(invoices):
 
 k = kpis(filtered)
 delta = period_delta(df, start, end)
-health = health_indicators(filtered, invoices)
+health = health_indicators(df, unpaid_invoices, opening_balance=opening_balance)
 c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Total encaissé", f"{k['received']:,.0f} €",
           delta=f"{delta['encaissements_pct']:+.1f} % vs période précédente" if delta['encaissements_pct'] is not None else None)
@@ -304,7 +322,7 @@ tab_ech = tabs.get("📅 Échéances")
 
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
-    ex = executive_summary(filtered, unpaid_invoices, employees)
+    ex = executive_summary(df, unpaid_invoices, employees, opening_balance=opening_balance)
     d1, d2, d3 = st.columns(3)
     d1.metric("💶 Combien il reste", f"{ex['solde']:,.0f} €".replace(",", " "))
     d2.metric("⏳ Combien de temps ça tient", f"{ex['runway_mois']} mois" if ex['runway_mois'] else "—")
@@ -315,7 +333,7 @@ with tab_dir:
     if ex["plus_gros_impaye"]:
         st.write(f"**Plus gros impayé** : {ex['plus_gros_impaye']['client']} — "
                  f"{ex['plus_gros_impaye']['montant']:,.0f} €".replace(",", " "))
-    weekly_dir = weekly_forecast_with_payroll(filtered, unpaid_invoices, employees)
+    weekly_dir = weekly_forecast_with_payroll(df, unpaid_invoices, employees, opening_balance=opening_balance)
     balance_chart = alt.Chart(weekly_dir).mark_area(
         line={"color": "#2563EB"}, color=alt.Gradient(
             gradient="linear",
@@ -334,7 +352,7 @@ with tab_dir:
         st.success("Aucune alerte : trésorerie saine sur l'horizon de prévision.")
 
 with tab_flux:
-    monthly = monthly_cashflow(filtered)
+    monthly = monthly_cashflow(filtered, opening_balance=opening_balance)
     long = monthly.melt(id_vars="month", value_vars=["encaissements", "decaissements"], var_name="flux", value_name="montant")
     bars = alt.Chart(long).mark_bar().encode(
         x=alt.X("month:T", title="Mois"), y=alt.Y("montant:Q", title="€"),
@@ -382,15 +400,16 @@ if tab_prev is not None:
   with tab_prev:
     st.subheader("Prévision de trésorerie")
     st.caption("Projection à partir du flux net moyen des 3 derniers mois, factures à échoir incluses.")
-    show(forecast_with_schedule(filtered, invoices))
+    show(forecast_with_schedule(df, unpaid_invoices, opening_balance=opening_balance))
     st.subheader("Prévision glissante sur 13 semaines et scénarios")
     st.caption("Le standard des outils de cash management : simulez un retard de paiement client "
                "ou une baisse d'activité et voyez l'effet immédiat sur le solde projeté.")
     sc1, sc2 = st.columns(2)
     delay = sc1.slider("Retard de paiement client (jours)", 0, 60, 0, step=5)
     change = sc2.slider("Variation des encaissements (%)", -50, 50, 0, step=5)
-    weekly = weekly_forecast_with_payroll(filtered, unpaid_invoices, employees,
-                                          client_delay_days=delay, revenue_change_pct=change)
+    weekly = weekly_forecast_with_payroll(df, unpaid_invoices, employees,
+                                          client_delay_days=delay, revenue_change_pct=change,
+                                          opening_balance=opening_balance)
     if employees is not None:
         st.caption("Paie incluse : le coût employeur mensuel est programmé chaque semaine contenant le 28 du mois.")
     chart = alt.Chart(weekly).mark_area(opacity=0.25, color="#2563EB").encode(
