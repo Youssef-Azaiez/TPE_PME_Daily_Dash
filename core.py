@@ -216,7 +216,7 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
     df = df.dropna(subset=["client", "amount", "due_date"])
     df = df[df["amount"] > 0].copy()
     status = df["status"].map(normalize)
-    paid_statuses = {"payee", "paye", "reglee", "regle", "encaissee", "encaisse", "soldee", "solde", "paid", "settled", "closed"}
+    paid_statuses = {"payee", "paye", "reglee", "regle", "encaissee", "encaisse", "soldee", "solde", "paid", "settled", "closed", "annulee", "annule", "cancelled", "canceled", "void"}
     df = df[~status.isin(paid_statuses)].copy()
     if "paid_amount" in df.columns:
         df["paid_amount"] = df["paid_amount"].fillna(0).clip(lower=0)
@@ -393,7 +393,7 @@ def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, week
         expected = 0.0
         if invoices is not None and len(invoices):
             due = invoices["due_date"] + pd.Timedelta(days=client_delay_days)
-            expected = float(invoices.loc[(due > start) & (due <= end), "amount"].sum())
+            expected = float(invoices.loc[(due >= start) & (due < end), "amount"].sum())
         net = avg_in + avg_out + expected
         balance += net
         rows.append({"semaine": w, "debut": start, "encaissements_moyens": round(avg_in, 2),
@@ -453,6 +453,7 @@ EMPLOYEE_ALIASES = {
     "contrat": ["contrat", "type de contrat"],
     "date_entree": ["date d'entree", "date d'entrée", "date embauche"],
     "date_fin": ["date de fin", "fin de contrat"],
+    "date_fin_essai": ["date fin periode essai", "fin periode essai", "date fin essai"],
     "salaire_brut": ["salaire brut", "brut mensuel", "salaire brut mensuel"],
     "salaire_net": ["salaire net", "net mensuel", "salaire net mensuel"],
     "nir": ["nir", "numero de securite sociale", "n° secu", "secu"],
@@ -498,7 +499,7 @@ def preprocess_employees(df: pd.DataFrame) -> pd.DataFrame:
     for col in ("salaire_brut", "salaire_net"):
         df[col] = pd.to_numeric(df[col].astype(str).str.replace(" ", "").str.replace(",", "."),
                                 errors="coerce")
-    for col in ("date_entree", "date_fin"):
+    for col in ("date_entree", "date_fin", "date_fin_essai"):
         parsed = pd.to_datetime(df[col], errors="coerce")
         if parsed.isna().mean() > 0.5:
             parsed = pd.to_datetime(df[col], errors="coerce", dayfirst=True)
@@ -546,36 +547,34 @@ def validate_employees(df: pd.DataFrame, today=None) -> pd.DataFrame:
 
 
 def payroll_summary(df: pd.DataFrame, charges_rate: float = 0.42) -> dict:
-    """Masse salariale mensuelle et coût employeur estimé."""
+    """Estimation indicative du coût employeur, avec taux contrôlé."""
+    if not 0 <= charges_rate <= 1:
+        raise ValueError("charges_rate doit être compris entre 0 et 1")
     brut = float(df["salaire_brut"].sum(skipna=True))
     net = float(df["salaire_net"].sum(skipna=True))
+    employer_cost = brut * (1 + charges_rate)
     return {"effectif": len(df), "brut_mensuel": round(brut, 2), "net_mensuel": round(net, 2),
-            "cout_employeur_mensuel": round(brut * (1 + charges_rate), 2),
-            "cout_employeur_annuel": round(brut * (1 + charges_rate) * 12, 2)}
-
+            "cout_employeur_mensuel": round(employer_cost, 2),
+            "cout_employeur_annuel": round(employer_cost * 12, 2)}
 
 def contract_alerts(df: pd.DataFrame, today=None, within_days: int = 60) -> pd.DataFrame:
-    """Alertes RH : fins de contrat proches ou dépassées, entrées récentes (période d'essai)."""
+    """Alertes fondées sur les dates de fin de contrat et d’essai fournies explicitement."""
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
     alerts = []
     for _, row in df.iterrows():
-        who = f"{row['prenom']} {row['nom']} ({row['poste']})"
+        who = str(row["prenom"]) + " " + str(row["nom"]) + " (" + str(row["poste"]) + ")"
         if pd.notna(row["date_fin"]):
             days = (row["date_fin"] - today).days
             if days < 0:
-                alerts.append({"salarie": who, "alerte": f"Contrat terminé depuis {-days} jours",
-                               "echeance": row["date_fin"]})
+                alerts.append({"salarie": who, "alerte": f"Contrat terminé depuis {-days} jours", "echeance": row["date_fin"]})
             elif days <= within_days:
-                alerts.append({"salarie": who, "alerte": f"Fin de contrat dans {days} jours : renouvellement ou sortie à préparer",
-                               "echeance": row["date_fin"]})
-        if pd.notna(row["date_entree"]):
-            days_in = (today - row["date_entree"]).days
-            if 0 <= days_in <= 120 and normalize(row["contrat"]) == "cdi":
-                alerts.append({"salarie": who,
-                               "alerte": f"Entrée récente ({days_in} jours) : période d'essai à confirmer",
-                               "echeance": row["date_entree"] + pd.Timedelta(days=120)})
-    return pd.DataFrame(alerts, columns=["salarie", "alerte", "echeance"]).sort_values("echeance")
-
+                alerts.append({"salarie": who, "alerte": f"Fin de contrat dans {days} jours : renouvellement ou sortie à préparer", "echeance": row["date_fin"]})
+        trial_end = row.get("date_fin_essai", pd.NaT)
+        if pd.notna(trial_end):
+            days = (trial_end - today).days
+            if 0 <= days <= within_days:
+                alerts.append({"salarie": who, "alerte": f"Fin de période d’essai contractuelle dans {days} jours : vérifier le contrat et la convention collective", "echeance": trial_end})
+    return pd.DataFrame(alerts, columns=["salarie", "alerte", "echeance"]).sort_values("echeance").reset_index(drop=True)
 
 def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
                                  employees: pd.DataFrame | None = None, weeks: int = 13,
@@ -706,7 +705,7 @@ def chantier_analysis(df: pd.DataFrame) -> pd.DataFrame:
     out["reste_a_facturer"] = (out["marche"] - out["facture"]).round(2)
     out["reste_a_encaisser"] = (out["facture"] - out["encaisse"]).round(2)
     out["tresorerie_bloquee"] = (out["reste_a_encaisser"] + out["retenue"]).round(2)
-    out["pct_facture"] = (out["facture"] / out["marche"] * 100).round(1)
+    out["pct_facture"] = (out["facture"].div(out["marche"].where(out["marche"] != 0)) * 100).round(1).fillna(0)
     return out.sort_values("tresorerie_bloquee", ascending=False).reset_index(drop=True)
 
 
@@ -732,39 +731,36 @@ SALARIE_DOCS = ["Contrat signé", "Pièce d'identité", "RIB", "Carte Vitale",
 
 
 def document_completeness(rows: list[dict], required: list[str]) -> pd.DataFrame:
-    """Taux de complétude documentaire par entité (chantier, sous-traitant, salarié).
-
-    Chaque ligne : {"entite": nom, "documents": {doc: True/False}}.
-    """
+    """Mesure la complétude documentaire sans échouer sur une liste vide."""
+    columns = ["entite", "documents_presents", "documents_requis", "completude_pct", "manquants"]
     out = []
     for row in rows:
         docs = row.get("documents", {})
-        present = [d for d in required if docs.get(d)]
-        missing = [d for d in required if not docs.get(d)]
+        present = [doc for doc in required if docs.get(doc)]
+        missing = [doc for doc in required if not docs.get(doc)]
         out.append({"entite": row["entite"], "documents_presents": len(present),
                     "documents_requis": len(required),
                     "completude_pct": round(len(present) / len(required) * 100) if required else 100,
                     "manquants": ", ".join(missing) if missing else "Dossier complet"})
-    return pd.DataFrame(out).sort_values("completude_pct").reset_index(drop=True)
-
+    return pd.DataFrame(out, columns=columns).sort_values("completude_pct").reset_index(drop=True)
 
 def caution_alerts(cautions: list[dict], today=None, within_days: int = 60) -> pd.DataFrame:
-    """Cautions arrivant à échéance ou expirées, à renouveler ou à libérer."""
+    """Alertes sur cautions et retenues, y compris si aucune donnée n’est fournie."""
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
     rows = []
-    for c in cautions:
-        expiry = pd.Timestamp(c["echeance"])
+    for item in cautions:
+        expiry = pd.Timestamp(item["echeance"])
         days = (expiry - today).days
         if days < 0:
-            statut = f"Expirée depuis {-days} jours"
+            status = f"Expirée depuis {-days} jours"
         elif days <= within_days:
-            statut = f"Expire dans {days} jours"
+            status = f"Expire dans {days} jours"
         else:
-            statut = "En cours"
-        rows.append({"chantier": c["chantier"], "type": c.get("type", "Caution"),
-                     "montant": c["montant"], "echeance": expiry, "statut": statut})
-    return pd.DataFrame(rows).sort_values("echeance").reset_index(drop=True)
-
+            status = "En cours"
+        rows.append({"chantier": item["chantier"], "type": item.get("type", "Caution"),
+                     "montant": item["montant"], "echeance": expiry, "statut": status})
+    columns = ["chantier", "type", "montant", "echeance", "statut"]
+    return pd.DataFrame(rows, columns=columns).sort_values("echeance").reset_index(drop=True)
 
 def purchase_summary(achats: list[dict]) -> pd.DataFrame:
     """Achats par chantier et par statut (commandé, livré, facturé, payé)."""
@@ -783,26 +779,27 @@ def purchase_summary(achats: list[dict]) -> pd.DataFrame:
 # --- Échéances administratives et validations internes ---
 
 def admin_deadlines(items: list[dict], today=None) -> pd.DataFrame:
-    """Échéances récurrentes (URSSAF, TVA, assurances...) triées par urgence."""
+    """Échéances administratives triées par urgence, liste vide acceptée."""
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
     rows = []
     for item in items:
         due = pd.Timestamp(item["echeance"])
         days = (due - today).days
         if days < 0:
-            statut, urgence = f"En retard de {-days} jours", 0
+            status, urgency = f"En retard de {-days} jours", 0
         elif days <= 7:
-            statut, urgence = f"Dans {days} jours", 1
+            status, urgency = f"Dans {days} jours", 1
         elif days <= 30:
-            statut, urgence = f"Dans {days} jours", 2
+            status, urgency = f"Dans {days} jours", 2
         else:
-            statut, urgence = f"Dans {days} jours", 3
+            status, urgency = f"Dans {days} jours", 3
         rows.append({"echeance_libelle": item["libelle"], "categorie": item.get("categorie", ""),
                      "date_echeance": due, "montant_estime": item.get("montant"),
-                     "statut_echeance": statut, "_urgence": urgence})
-    return (pd.DataFrame(rows).sort_values(["_urgence", "date_echeance"])
-            .drop(columns="_urgence").reset_index(drop=True))
-
+                     "statut_echeance": status, "_urgence": urgency})
+    columns = ["echeance_libelle", "categorie", "date_echeance", "montant_estime", "statut_echeance"]
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(rows).sort_values(["_urgence", "date_echeance"]).drop(columns="_urgence").reset_index(drop=True)
 
 def validation_queue(requests: list[dict]) -> pd.DataFrame:
     """Demandes internes en attente de validation, plus anciennes d'abord."""
