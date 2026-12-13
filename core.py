@@ -103,10 +103,21 @@ def parse_amount(value):
             raw = raw.replace(",", "")
     elif "," in raw:
         tail = raw.rsplit(",", 1)[-1]
-        raw = raw.replace(",", "." if len(tail) <= 2 else "")
-    elif raw.count(".") > 1:
-        parts = raw.split(".")
-        raw = "".join(parts[:-1]) + "." + parts[-1]
+        # Avec un seul séparateur et trois chiffres après, on privilégie
+        # le séparateur de milliers (ex. 1,234 -> 1234).
+        raw = raw.replace(",", "." if len(tail) in (1, 2) else "")
+    elif "." in raw:
+        if raw.count(".") > 1:
+            parts = raw.split(".")
+            # Plusieurs groupes de trois chiffres correspondent aux milliers.
+            if all(len(part) == 3 for part in parts[1:]):
+                raw = "".join(parts)
+            else:
+                raw = "".join(parts[:-1]) + "." + parts[-1]
+        else:
+            tail = raw.rsplit(".", 1)[-1]
+            # Même règle pour le format anglophone (ex. 1.234 -> 1234).
+            raw = raw.replace(".", "" if len(tail) == 3 else ".")
     try:
         amount = float(raw)
         return -amount if negative else amount
