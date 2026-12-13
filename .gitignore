@@ -1,4 +1,16 @@
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 .streamlit/secrets.toml
+.env
+.env.*
+!.env.example
 *.xlsx
+*.xls
 !data/*.csv
+data/private/
+uploads/
+*.log
