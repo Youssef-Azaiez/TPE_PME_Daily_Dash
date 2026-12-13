@@ -221,6 +221,9 @@ elif demo or st.session_state.get("demo"):
     invoices = preprocess_invoices(pd.read_csv(DATA_DIR / "demo_invoices.csv"))
     employees = preprocess_employees(pd.read_csv(DATA_DIR / "demo_employees.csv", dtype=str))
     chantiers = preprocess_chantiers(pd.read_csv(DATA_DIR / "demo_chantiers.csv"))
+    clients = pd.read_csv(DATA_DIR / "demo_clients.csv")
+    suppliers = pd.read_csv(DATA_DIR / "demo_suppliers.csv")
+    chantier_costs = pd.read_csv(DATA_DIR / "demo_chantier_costs.csv")
     st.info("Démonstration avec des données 100 % fictives, générées pour l'exemple.")
 
 if employees_file is not None:
