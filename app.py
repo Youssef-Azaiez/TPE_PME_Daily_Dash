@@ -87,7 +87,7 @@ def show(frame):
             out[col] = out[col].map(
                 lambda v: f"{v:,.2f}".replace(",", " ").replace(".", ",") if pd.notna(v) else "")
     out = out.rename(columns=LABELS)
-    st.dataframe(out, use_container_width=True, hide_index=True)
+    st.dataframe(out, width="stretch", hide_index=True)
 
 
 def audit(action, detail=""):
@@ -121,7 +121,7 @@ with st.sidebar:
     else:
         username = st.text_input("Identifiant")
         password = st.text_input("Mot de passe", type="password")
-        if st.button("Se connecter", use_container_width=True):
+        if st.button("Se connecter", width="stretch"):
             attempt_state = st.session_state.get("attempts", {"failures": 0, "locked_until": 0})
             if is_locked(attempt_state, time.time()):
                 st.error("Trop de tentatives : connexion verrouillée 5 minutes.")
@@ -163,7 +163,7 @@ with st.sidebar:
                                           type=["xlsx", "csv"], max_upload_size=10)
     clients_file = st.file_uploader("Répertoire clients (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
     suppliers_file = st.file_uploader("Répertoire fournisseurs (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
-    demo = st.button("▶️ Lancer la démonstration (données fictives)", use_container_width=True)
+    demo = st.button("▶️ Lancer la démonstration (données fictives)", width="stretch")
     opening_balance = st.number_input(
         "Solde d'ouverture (€)",
         value=0.0,
@@ -214,7 +214,7 @@ if uploaded:
         if not rejected.empty:
             st.warning(f"{len(rejected)} ligne(s) ignorée(s) : montant, date ou contrepartie illisible/absente. Les totaux ne les incluent pas.")
             with st.expander("Voir les lignes ignorées"):
-                st.dataframe(rejected, use_container_width=True, hide_index=True)
+                st.dataframe(rejected, width="stretch", hide_index=True)
         if len(frames) > 1:
             st.info(f"{len(frames)} comptes consolidés : {', '.join(frames)}")
     except Exception as e:  # noqa: BLE001
@@ -363,7 +363,7 @@ with tab_dir:
         y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)),
         tooltip=["semaine:Q", alt.Tooltip("solde_projete:Q", format=",.0f")])
     st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines"),
-                    use_container_width=True)
+                    width="stretch")
     if ex["alertes"]:
         for alert in ex["alertes"]:
             st.warning(f"⚠️ {alert}")
@@ -391,7 +391,7 @@ with tab_flux:
         x="month:T", y=alt.Y("solde_cumule:Q", title="Solde cumulé (€)"),
         tooltip=["month:T", alt.Tooltip("solde_cumule:Q", format=",.0f")],
     )
-    st.altair_chart((bars + line).properties(height=380), use_container_width=True)
+    st.altair_chart((bars + line).properties(height=380), width="stretch")
     show(monthly)
 
 with tab_cat:
@@ -402,7 +402,7 @@ with tab_cat:
         color=alt.condition(alt.datum.total > 0, alt.value("#2ca02c"), alt.value("#d62728")),
         tooltip=["category:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"],
     )
-    st.altair_chart(chart.properties(height=360), use_container_width=True)
+    st.altair_chart(chart.properties(height=360), width="stretch")
     charges = cats[cats["total"] < 0].copy()
     if not charges.empty:
         donut = alt.Chart(charges).mark_arc(innerRadius=70, outerRadius=130).encode(
@@ -411,7 +411,7 @@ with tab_cat:
                             scale=alt.Scale(scheme="tableau20")),
             tooltip=["category:N", alt.Tooltip("abs_total:Q", format=",.0f")])
         st.altair_chart(donut.properties(height=360, title="Répartition des charges par catégorie"),
-                        use_container_width=True)
+                        width="stretch")
     show(cats.drop(columns="abs_total")[["category", "total", "operations"]])
 
 with tab_top:
@@ -422,7 +422,7 @@ with tab_top:
         color=alt.condition(alt.datum.total > 0, alt.value("#16A34A"), alt.value("#DC2626")),
         tooltip=["counterparty:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"])
     st.altair_chart(top_chart.properties(height=360, title="Top 10 des contreparties (vert : encaissements, rouge : décaissements)"),
-                    use_container_width=True)
+                    width="stretch")
     show(top.drop(columns="abs_total")[["counterparty", "total", "operations", "category"]])
 
 if tab_prev is not None:
@@ -448,7 +448,7 @@ if tab_prev is not None:
         tooltip=["semaine:Q", alt.Tooltip("flux_net:Q", format=",.0f"),
                  alt.Tooltip("solde_projete:Q", format=",.0f")])
     zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color="#DC2626", strokeDash=[4, 4]).encode(y="y:Q")
-    st.altair_chart((chart + line + zero).properties(height=340), use_container_width=True)
+    st.altair_chart((chart + line + zero).properties(height=340), width="stretch")
     if (weekly["solde_projete"] < 0).any():
         first_negative = weekly.loc[weekly["solde_projete"] < 0, "semaine"].iloc[0]
         st.error(f"⚠️ Tension de trésorerie : le solde projeté devient négatif en semaine {first_negative}.")
@@ -494,7 +494,7 @@ if tab_imp is not None:
                 color=alt.Color("client:N", title="Client", scale=alt.Scale(scheme="category10")),
                 tooltip=["client:N", alt.Tooltip("total:Q", format=",.0f"), "factures:Q"])
             st.altair_chart(pie.properties(height=340, title="Part de chaque client dans les impayés"),
-                            use_container_width=True)
+                            width="stretch")
         show(summary["by_client"])
         st.subheader("Factures en retard, de la plus ancienne à la plus récente")
         show(summary["overdue"])
@@ -540,7 +540,7 @@ if tab_sal is not None:
                 color=alt.Color("poste:N", title="Poste", scale=alt.Scale(scheme="tableau10")),
                 tooltip=["poste:N", alt.Tooltip("salaire_brut:Q", format=",.0f")])
             st.altair_chart(payroll_pie.properties(height=340, title="Masse salariale brute par poste"),
-                            use_container_width=True)
+                            width="stretch")
             st.subheader("📁 Dossiers salariés : complétude documentaire")
             st.caption("Contrat signé, pièce d'identité, RIB, Carte Vitale, visite médicale, formation sécurité.")
             show(document_completeness(DEMO_SALARIE_DOCS, SALARIE_DOCS))
@@ -575,7 +575,7 @@ if tab_ch is not None:
                                                 range=["#2563EB", "#93C5FD"])),
                 tooltip=["chantier:N", "part:N", alt.Tooltip("montant:Q", format=",.0f")])
             st.altair_chart(stacked.properties(height=340, title="Avancement de facturation par chantier"),
-                            use_container_width=True)
+                            width="stretch")
             st.subheader("📁 Dossiers chantiers : complétude documentaire")
             st.caption("Marché signé, ordre de service, assurance, plan de prévention, caution, PV de réception, DGD.")
             show(document_completeness(DEMO_CHANTIER_DOCS, CHANTIER_DOCS))
@@ -627,7 +627,7 @@ if tab_ech is not None:
                 color=alt.Color("poste_depense:N", legend=None, scale=alt.Scale(scheme="tableau10")),
                 tooltip=["poste_depense:N", alt.Tooltip("moyenne_mensuelle:Q", format=",.0f"),
                          alt.Tooltip("tendance_pct:Q", format="+.1f")])
-            st.altair_chart(office_chart.properties(height=300), use_container_width=True)
+            st.altair_chart(office_chart.properties(height=300), width="stretch")
             show(office)
         st.subheader("✅ Validations internes en attente")
         st.caption("Demandes d'achat, locations, congés : qui demande, combien, depuis quand, qui valide.")
@@ -658,7 +658,7 @@ with tab_ops:
             stats = directory_summary(clients)
             st.metric("Clients référencés", stats["total"])
             st.caption(f"Actifs : {stats['actifs']} · Emails invalides : {stats['emails_invalides']} · Doublons potentiels : {stats['doublons']}")
-            st.dataframe(clients, use_container_width=True, hide_index=True)
+            st.dataframe(clients, width="stretch", hide_index=True)
             st.download_button("Exporter les clients (CSV)", clients.to_csv(index=False).encode("utf-8-sig"), "clients_export.csv", "text/csv", key="export_clients")
     with supplier_col:
         st.markdown("#### Fournisseurs")
@@ -668,7 +668,7 @@ with tab_ops:
             stats = directory_summary(suppliers)
             st.metric("Fournisseurs référencés", stats["total"])
             st.caption(f"Actifs : {stats['actifs']} · Emails invalides : {stats['emails_invalides']} · Doublons potentiels : {stats['doublons']}")
-            st.dataframe(suppliers, use_container_width=True, hide_index=True)
+            st.dataframe(suppliers, width="stretch", hide_index=True)
             st.download_button("Exporter les fournisseurs (CSV)", suppliers.to_csv(index=False).encode("utf-8-sig"), "fournisseurs_export.csv", "text/csv", key="export_fournisseurs")
     st.divider()
     st.subheader("Contrôle des coûts par chantier")
@@ -681,7 +681,7 @@ with tab_ops:
             st.warning(f"{len(invalid_costs)} valeur(s) de coûts illisible(s), comptée(s) à 0 € : "
                        "les totaux sont potentiellement sous-estimés.")
             with st.expander("Voir les valeurs illisibles"):
-                st.dataframe(invalid_costs, use_container_width=True, hide_index=True)
+                st.dataframe(invalid_costs, width="stretch", hide_index=True)
         total_budget = float(cost_report["budget"].sum())
         total_committed = float(cost_report["engage"].sum())
         total_paid = float(cost_report["paye"].sum())
@@ -689,5 +689,5 @@ with tab_ops:
         c1.metric("Budget total", f"{total_budget:,.0f} €".replace(",", " "))
         c2.metric("Engagé", f"{total_committed:,.0f} €".replace(",", " "), delta=f"{total_committed-total_budget:+,.0f} € vs budget".replace(",", " "), delta_color="inverse")
         c3.metric("Déjà payé", f"{total_paid:,.0f} €".replace(",", " "))
-        st.dataframe(cost_report, use_container_width=True, hide_index=True)
+        st.dataframe(cost_report, width="stretch", hide_index=True)
         st.download_button("Exporter le contrôle des coûts (CSV)", cost_report.to_csv(index=False).encode("utf-8-sig"), "controle_couts_chantiers.csv", "text/csv", key="export_chantier_costs")
