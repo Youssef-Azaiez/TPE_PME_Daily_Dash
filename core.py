@@ -49,8 +49,8 @@ def parse_date(value):
 def _date_series(series: pd.Series) -> pd.Series:
     return series.map(parse_date)
 
-def load_rules(path: str | Path = "rules.json") -> dict:
-    p = Path(path)
+def load_rules(path: str | Path | None = None) -> dict:
+    p = Path(path) if path is not None else Path(__file__).resolve().parent / "rules.json"
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -80,6 +80,36 @@ def _find_column(df: pd.DataFrame, aliases: list[str]) -> str | None:
     return None
 
 
+
+def parse_amount(value):
+    """Convertit les montants FR/EN en nombre sans confondre séparateurs."""
+    if pd.isna(value):
+        return float("nan")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    raw = str(value).strip().replace("\u202f", "").replace("\u00a0", "").replace(" ", "")
+    if not raw:
+        return float("nan")
+    negative = raw.startswith("(") and raw.endswith(")")
+    raw = raw.strip("()").replace("€", "").replace("$", "").replace("£", "").replace("'", "")
+    if "," in raw and "." in raw:
+        if raw.rfind(",") > raw.rfind("."):
+            raw = raw.replace(".", "").replace(",", ".")
+        else:
+            raw = raw.replace(",", "")
+    elif "," in raw:
+        tail = raw.rsplit(",", 1)[-1]
+        raw = raw.replace(",", "." if len(tail) <= 2 else "")
+    elif raw.count(".") > 1:
+        parts = raw.split(".")
+        raw = "".join(parts[:-1]) + "." + parts[-1]
+    try:
+        amount = float(raw)
+        return -amount if negative else amount
+    except ValueError:
+        return float("nan")
+
+
 def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
@@ -92,10 +122,7 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
     df = df.rename(columns=mapping)[["counterparty", "amount", "date"]]
     df = df.dropna(subset=["counterparty", "amount"])
     df["counterparty"] = df["counterparty"].astype(str).str.strip()
-    df["amount"] = pd.to_numeric(
-        df["amount"].astype(str).str.replace("\u202f", "").str.replace(" ", "").str.replace(",", "."),
-        errors="coerce",
-    )
+    df["amount"] = df["amount"].map(parse_amount)
     df["date"] = _date_series(df["date"])
     df = df.dropna(subset=["amount", "date"])
     df["category"] = [categorize(cp, amt, rules) for cp, amt in zip(df["counterparty"], df["amount"])]
@@ -212,11 +239,7 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
     df = df[keep].copy()
     for col in ("amount", "paid_amount"):
         if col in df.columns:
-            df[col] = pd.to_numeric(
-                df[col].astype(str).str.replace("\u202f", "", regex=False)
-                .str.replace(" ", "", regex=False).str.replace(",", ".", regex=False),
-                errors="coerce",
-            )
+            df[col] = df[col].map(parse_amount)
     df["due_date"] = _date_series(df["due_date"])
     if "status" not in df.columns:
         df["status"] = "à payer"
