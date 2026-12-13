@@ -1,0 +1,5 @@
+raison_sociale,contact,email,telephone,ville,delai_paiement_jours,categorie,statut
+Matériaux du Nord,Julie Laurent,julie.laurent@example.test,0200000001,Amiens,30,Matériaux,Actif
+Élec Plus SAS,Mehdi Ali,mehdi.ali@example.test,0200000002,Rennes,45,Électricité,Actif
+Plomberie Martin SARL,Paul Martin,paul.martin@example.test,0200000003,Pornichet,30,Plomberie,Actif
+Location Pro,Emma Bernard,emma.bernard@example.test,0200000004,Paris,30,Location matériel,À qualifier
