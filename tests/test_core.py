@@ -276,7 +276,7 @@ def test_office_expenses():
         "Montant total (TTC)": [-2400, -380, 10000],
         "Date": ["2026-11-01", "2026-11-05", "2026-11-10"]}))
     office = office_expenses(df)
-    assert set(office["poste"]) == {"Loyer et charges locatives", "Énergie et télécoms"}
+    assert set(office["poste_depense"]) == {"Loyer et charges locatives", "Énergie et télécoms"}
     assert office["total"].sum() == -2780
 
 
@@ -460,3 +460,30 @@ def test_normalize_directory_handles_duplicate_alias_columns_and_accents():
     assert out["raison_sociale"].tolist() == ["Soci\u00e9t\u00e9 Alpha", "Beta", "Societe Alpha"]
     assert out["doublon_potentiel"].tolist() == [True, False, True]
     assert directory_summary(out)["doublons"] == 2
+
+
+def test_chantier_cost_control_reports_unreadable_values():
+    from core_operations import chantier_cost_control
+    frame = pd.DataFrame({"chantier": ["A", "A"], "poste": ["x", "y"], "budget": ["abc", "100,00"],
+                          "engage": ["", "50,00"], "facture": [None, "10,00"], "paye": ["0", "0"],
+                          "marche": ["1 000,00", "1 000,00"]})
+    out = chantier_cost_control(frame)
+    assert out.iloc[0]["budget"] == 100.0
+    assert out.attrs["invalid_values"] == [
+        {"chantier": "A", "poste": "x", "colonne": "budget", "valeur": "abc"}]
+
+
+def test_chantier_cost_control_no_invalid_values_on_clean_data():
+    from core_operations import chantier_cost_control
+    out = chantier_cost_control(pd.read_csv("data/demo_chantier_costs.csv"))
+    assert out.attrs["invalid_values"] == []
+
+
+def test_employee_and_office_column_labels_do_not_collide():
+    import ast
+    import pathlib
+    tree = ast.parse(pathlib.Path("app.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict) and len(node.keys) > 20:
+            keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
+            assert len(keys) == len(set(keys)), "clé dupliquée dans un dictionnaire de libellés"

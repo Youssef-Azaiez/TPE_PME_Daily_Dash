@@ -869,14 +869,14 @@ def office_expenses(df: pd.DataFrame) -> pd.DataFrame:
                          "Restauration", "Transport et carburant"]
     office = df[df["category"].isin(office_categories) & (df["amount"] < 0)].copy()
     if office.empty:
-        return pd.DataFrame(columns=["poste", "total", "moyenne_mensuelle", "dernier_mois", "tendance_pct"])
+        return pd.DataFrame(columns=["poste_depense", "total", "moyenne_mensuelle", "dernier_mois", "tendance_pct"])
     office["month"] = office["date"].dt.to_period("M")
     rows = []
     for poste, group in office.groupby("category"):
         monthly = group.groupby("month")["amount"].sum()
         avg = float(monthly.mean())
         last = float(monthly.iloc[-1])
-        rows.append({"poste": poste, "total": round(float(group["amount"].sum()), 2),
+        rows.append({"poste_depense": poste, "total": round(float(group["amount"].sum()), 2),
                      "moyenne_mensuelle": round(avg, 2), "dernier_mois": round(last, 2),
                      "tendance_pct": round((abs(last) - abs(avg)) / abs(avg) * 100, 1) if avg else 0})
     return pd.DataFrame(rows).sort_values("total").reset_index(drop=True)

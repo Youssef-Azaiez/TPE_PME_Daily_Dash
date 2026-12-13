@@ -23,7 +23,7 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   chantier_analysis, collection_plan, detect_columns, document_completeness,
                   executive_summary, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
-                  contract_alerts, office_expenses, preprocess_chantiers, purchase_summary, validate_employees, weekly_forecast,
+                  contract_alerts, office_expenses, preprocess_chantiers, purchase_summary, validate_employees,
                   weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
@@ -55,7 +55,7 @@ LABELS = {
     "salaire_brut": "Salaire brut (€)", "salaire_net": "Salaire net (€)",
     "date_audit": "Date", "heure_exacte": "Heure exacte", "utilisateur": "Utilisateur",
     "role": "Rôle", "action": "Action", "detail": "Détail",
-    "poste": "Poste de dépense", "moyenne_mensuelle": "Moyenne mensuelle (€)",
+    "poste_depense": "Poste de dépense", "moyenne_mensuelle": "Moyenne mensuelle (€)",
     "dernier_mois": "Dernier mois (€)", "tendance_pct": "Tendance vs moyenne (%)",
     "echeance_libelle": "Échéance", "categorie": "Catégorie", "date_echeance": "Date",
     "montant_estime": "Montant estimé (€)", "statut_echeance": "Statut",
@@ -623,9 +623,9 @@ if tab_ech is not None:
                       f"{abs(office['moyenne_mensuelle'].sum()):,.0f} €".replace(",", " "))
             office_chart = alt.Chart(office).mark_bar(cornerRadiusEnd=4).encode(
                 x=alt.X("moyenne_mensuelle:Q", title="Moyenne mensuelle (€)"),
-                y=alt.Y("poste:N", sort="x", title=""),
-                color=alt.Color("poste:N", legend=None, scale=alt.Scale(scheme="tableau10")),
-                tooltip=["poste:N", alt.Tooltip("moyenne_mensuelle:Q", format=",.0f"),
+                y=alt.Y("poste_depense:N", sort="x", title=""),
+                color=alt.Color("poste_depense:N", legend=None, scale=alt.Scale(scheme="tableau10")),
+                tooltip=["poste_depense:N", alt.Tooltip("moyenne_mensuelle:Q", format=",.0f"),
                          alt.Tooltip("tendance_pct:Q", format="+.1f")])
             st.altair_chart(office_chart.properties(height=300), use_container_width=True)
             show(office)
@@ -676,6 +676,12 @@ with tab_ops:
         st.info("Les coûts détaillés par chantier seront visibles avec les données de démonstration.")
     else:
         cost_report = chantier_cost_control(chantier_costs)
+        invalid_costs = pd.DataFrame(cost_report.attrs.get("invalid_values", []))
+        if not invalid_costs.empty:
+            st.warning(f"{len(invalid_costs)} valeur(s) de coûts illisible(s), comptée(s) à 0 € : "
+                       "les totaux sont potentiellement sous-estimés.")
+            with st.expander("Voir les valeurs illisibles"):
+                st.dataframe(invalid_costs, use_container_width=True, hide_index=True)
         total_budget = float(cost_report["budget"].sum())
         total_committed = float(cost_report["engage"].sum())
         total_paid = float(cost_report["paye"].sum())

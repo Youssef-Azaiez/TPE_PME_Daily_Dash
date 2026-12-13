@@ -68,8 +68,19 @@ def chantier_cost_control(frame):
     out = frame.copy()
     out["chantier"] = out["chantier"].fillna("").astype(str).str.strip()
     out = out[out["chantier"] != ""].copy()
+    invalid_values = []
     for col in ("budget", "engage", "facture", "paye", "marche"):
-        out[col] = out[col].map(parse_amount).fillna(0.0).clip(lower=0)
+        raw_values = out[col]
+        parsed = raw_values.map(parse_amount)
+        bad = parsed.isna() & raw_values.notna() & raw_values.astype(str).str.strip().ne("")
+        for _, row in out.loc[bad, ["chantier", "poste", col]].iterrows():
+            invalid_values.append({
+                "chantier": row["chantier"],
+                "poste": row["poste"],
+                "colonne": col,
+                "valeur": row[col],
+            })
+        out[col] = parsed.fillna(0.0).clip(lower=0)
     grouped = out.groupby("chantier", as_index=False).agg(
         budget=("budget", "sum"), engage=("engage", "sum"),
         factures_fournisseurs=("facture", "sum"), paye=("paye", "sum"),
@@ -79,4 +90,7 @@ def chantier_cost_control(frame):
     grouped["marge_budgetaire_estimee"] = grouped["marche"] - grouped["budget"]
     grouped["marge_sur_engage_estimee"] = grouped["marche"] - grouped["engage"]
     grouped["alerte_budget"] = grouped["ecart_budget"] > 0
-    return grouped.sort_values("ecart_budget", ascending=False).reset_index(drop=True)
+    result = grouped.sort_values("ecart_budget", ascending=False).reset_index(drop=True)
+    # Valeurs non vides mais illisibles : comptées à 0, signalées ici (liste de dicts).
+    result.attrs["invalid_values"] = invalid_values
+    return result
