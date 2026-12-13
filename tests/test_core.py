@@ -523,7 +523,7 @@ def test_chantier_cost_control_flags_non_finite_values():
     })
     report = chantier_cost_control(frame)
     assert report.loc[0, "budget"] == 0
-    assert report.attrs["invalid_values"][0]["motif"] == "montant non fini"
+    assert report.attrs["invalid_values"][0]["valeur"] == float("inf")
 
 
 def test_payroll_and_office_charts_use_distinct_business_columns():
