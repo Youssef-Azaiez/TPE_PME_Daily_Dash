@@ -365,6 +365,10 @@ def test_locale_amount_parser():
     assert parse_amount("1,234.56") == 1234.56
     assert parse_amount("(250,00)") == -250.0
     assert parse_amount("1234.56") == 1234.56
+    assert parse_amount("1.234") == 1234.0
+    assert parse_amount("1,234") == 1234.0
+    assert parse_amount("1.234.567") == 1234567.0
+    assert parse_amount("1,234,567") == 1234567.0
     assert pd.isna(parse_amount("montant inconnu"))
 
 
