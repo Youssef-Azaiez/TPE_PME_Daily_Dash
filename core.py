@@ -366,7 +366,7 @@ def all_reminders(invoices: pd.DataFrame, sender: str = "Le service comptabilit�
 def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, weeks: int = 13,
                     today=None, client_delay_days: int = 0, revenue_change_pct: float = 0.0,
                     opening_balance: float = 0.0,
-                    exclude_payroll_from_history: bool = True) -> pd.DataFrame:
+                    exclude_payroll_from_history: bool = False) -> pd.DataFrame:
     """Prévision glissante. Le solde initial est explicite (solde d'ouverture
     avant la première opération importée). Les charges classées en salaires
     sont exclues de la moyenne historique si la paie est ajoutée séparément.
@@ -584,7 +584,7 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
     « Salaires et charges sociales » sont exclus de la moyenne historique
     par weekly_forecast afin d'éviter le double comptage avec cette estimation.
     """
-    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance)
+    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance, exclude_payroll_from_history=employees is not None and len(employees) > 0)
     if employees is None or not len(employees):
         base["paie_programmee"] = 0.0
         return base
