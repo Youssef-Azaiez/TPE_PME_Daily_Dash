@@ -41,7 +41,7 @@ def parse_date(value):
     if pd.isna(value) or str(value).strip() == "":
         return pd.NaT
     raw = str(value).strip()
-    if re.match(r"^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}", raw):
+    if re.match(r"^[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}", raw):
         return pd.to_datetime(raw, errors="coerce", yearfirst=True, dayfirst=False)
     return pd.to_datetime(raw, errors="coerce", dayfirst=True)
 
