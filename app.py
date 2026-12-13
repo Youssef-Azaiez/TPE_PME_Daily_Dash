@@ -323,8 +323,17 @@ with tab_dir:
         st.success("Aucune alerte : trésorerie saine sur l'horizon de prévision.")
 
 with tab_flux:
+    end_exclusive = pd.Timestamp(date_range[1]) + pd.Timedelta(days=1)
+    period_transactions = df[(df["date"] >= start) & (df["date"] < end_exclusive)]
     period_opening_balance = opening_balance + float(df.loc[df["date"] < start, "amount"].sum())
-    monthly = monthly_cashflow(filtered, opening_balance=period_opening_balance)
+    monthly_selected = monthly_cashflow(filtered)[["month", "encaissements", "decaissements"]]
+    monthly_balance = monthly_cashflow(
+        period_transactions, opening_balance=period_opening_balance
+    )[["month", "solde_cumule"]]
+    monthly = monthly_balance.merge(monthly_selected, on="month", how="left").fillna(
+        {"encaissements": 0.0, "decaissements": 0.0}
+    )
+    monthly["net"] = monthly["encaissements"] + monthly["decaissements"]
     long = monthly.melt(id_vars="month", value_vars=["encaissements", "decaissements"], var_name="flux", value_name="montant")
     bars = alt.Chart(long).mark_bar().encode(
         x=alt.X("month:T", title="Mois"), y=alt.Y("montant:Q", title="€"),
