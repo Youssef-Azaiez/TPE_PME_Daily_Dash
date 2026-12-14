@@ -7,7 +7,7 @@ n'est inventé et aucune donnée de démonstration n'est présentée comme réel
 """
 import pandas as pd
 
-from btp import achats_analysis, documents_analysis, supplier_due
+from btp import achats_analysis, documents_analysis, supplier_due, supplier_schedule
 from core import (chantier_analysis, executive_summary, kpis, overdue_summary,
                   payroll_summary, weekly_forecast_with_payroll)
 from core_operations import chantier_cost_control
@@ -103,7 +103,8 @@ def executive_dashboard(transactions, invoices=None, employees=None, achats=None
     """Agrégation dirigeant depuis les modules réels ; None si non renseigné."""
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
     ex = executive_summary(transactions, invoices, employees, today=today,
-                           opening_balance=opening_balance)
+                           opening_balance=opening_balance,
+                           supplier_payments=supplier_schedule(achats))
     period = kpis(transactions)
     result = {
         "solde_tresorerie": ex["solde"],
@@ -204,7 +205,8 @@ def notifications(transactions=None, invoices=None, employees=None, achats=None,
                                  "📅 Échéances"))
     if _has(transactions):
         weekly = weekly_forecast_with_payroll(transactions, invoices, employees,
-                                              today=today, opening_balance=opening_balance)
+                                              today=today, opening_balance=opening_balance,
+                                              supplier_payments=supplier_schedule(achats))
         negative = weekly[weekly["solde_projete"] < 0]
         if len(negative):
             first = negative.iloc[0]

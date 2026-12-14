@@ -19,7 +19,7 @@ from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
 from btp import (achats_analysis, documents_analysis, normalize_btp,
-                 sous_traitants_analysis, supplier_due)
+                 sous_traitants_analysis, supplier_due, supplier_schedule)
 from backup import build_backup, frame_to_records, read_backup, restore_datasets
 from dashboard import apply_cross_filters, executive_dashboard, notifications
 from formatting import fmt_eur, format_frame
@@ -562,7 +562,7 @@ tab_ops = tabs.get("🏢 Clients & fournisseurs")
 # --- Onglet Dirigeant : synthèse, point bas, alertes ---
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
-    ex = executive_summary(df, unpaid_invoices, employees, opening_balance=opening_balance)
+    ex = executive_summary(df, unpaid_invoices, employees, opening_balance=opening_balance, supplier_payments=supplier_schedule(btp_data["achats"]), transfers=_transfers_all, transfer_decisions=_decisions)
     d1, d2, d3 = st.columns(3)
     d1.metric("💶 Solde", fmt_eur(ex['solde']), border=True, help="Solde d'ouverture plus mouvements importés.")
     d2.metric("⏳ Autonomie", f"{str(ex['runway_mois']).replace('.', ',')} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
@@ -573,7 +573,7 @@ with tab_dir:
     if ex["plus_gros_impaye"]:
         st.write(f"**Plus gros impayé** : {ex['plus_gros_impaye']['client']} — "
                  f"{ex['plus_gros_impaye']['montant']:,.0f} €".replace(",", " "))
-    weekly_dir = weekly_forecast_with_payroll(df, unpaid_invoices, employees, opening_balance=opening_balance)
+    weekly_dir = weekly_forecast_with_payroll(df, unpaid_invoices, employees, opening_balance=opening_balance, supplier_payments=supplier_schedule(btp_data["achats"]), transfers=_transfers_all, transfer_decisions=_decisions)
     balance_chart = alt.Chart(weekly_dir).mark_area(
         line={"color": "#2563EB"}, color=alt.Gradient(
             gradient="linear",
@@ -691,7 +691,7 @@ if tab_prev is not None:
                "Hypothèses : moyennes des 3 derniers mois ; créances attendues comptées une seule fois "
                "(max entre moyenne et factures à échoir, factures déjà encaissées exclues) ; "
                "paie programmée le 28 si salariés chargés, exclue de la moyenne historique.")
-    _scenarios = forecast_scenarios(df, unpaid_invoices, employees, opening_balance=opening_balance)
+    _scenarios = forecast_scenarios(df, unpaid_invoices, employees, opening_balance=opening_balance, supplier_payments=supplier_schedule(btp_data["achats"]), transfers=_transfers_all, transfer_decisions=_decisions)
     if _scenarios["avertissement"] and not st.session_state.get("demo"):
         st.warning("⚠️ " + _scenarios["avertissement"])
     st.subheader("Scénarios à 13 semaines (estimations)")
@@ -704,7 +704,7 @@ if tab_prev is not None:
     show(pd.DataFrame(_sc_rows))
     with st.expander("Décomposition des flux utilisés par la prévision"):
         _bd = forecast_breakdown(df, unpaid_invoices, employees, opening_balance=opening_balance,
-                                 supplier_due=supplier_due(btp_data['achats']))
+                                 supplier_due=supplier_due(btp_data['achats']), transfers=_transfers_all, transfer_decisions=_decisions)
         _labels = {
             "solde_ouverture": "Solde d'ouverture saisi (€)",
             "solde_actuel_estime": "Solde actuel estimé, ouverture + mouvements (€)",
@@ -718,6 +718,9 @@ if tab_prev is not None:
         }
         show(pd.DataFrame([{"Flux": _labels[k], "Montant": _bd[k]} for k in _labels]))
         st.caption("Échéances fournisseurs : " + _bd["echeances_fournisseurs_note"])
+        st.caption("Transferts internes : " + _bd["transferts_internes_valides_exclus"]["note"]
+                   + f" ({_bd['transferts_internes_valides_exclus']['nombre']} transfert(s), "
+                   + f"{_bd['transferts_internes_valides_exclus']['montant']:,.0f} €)".replace(",", " "))
     show(forecast_with_schedule(df, unpaid_invoices, opening_balance=opening_balance))
     st.subheader("Prévision glissante sur 13 semaines et scénarios")
     st.caption("Le standard des outils de cash management : simulez un retard de paiement client "
@@ -727,7 +730,9 @@ if tab_prev is not None:
     change = sc2.slider("Variation des encaissements (%)", -50, 50, 0, step=5)
     weekly = weekly_forecast_with_payroll(df, unpaid_invoices, employees,
                                           client_delay_days=delay, revenue_change_pct=change,
-                                          opening_balance=opening_balance)
+                                          opening_balance=opening_balance,
+                                          supplier_payments=supplier_schedule(btp_data["achats"]),
+                                          transfers=_transfers_all, transfer_decisions=_decisions)
     st.caption("Encaissements et décaissements moyens : moyenne hebdomadaire des 12 dernières semaines, "
                "donc constante par construction. Les variations viennent des factures à échoir et de la paie programmée.")
     if employees is not None:

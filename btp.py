@@ -283,3 +283,21 @@ def sous_traitants_analysis(sous_traitants):
         lambda r: round(sum(1 for d in ST_DOCS if r.get(d) is True) / len(ST_DOCS) * 100),
         axis=1)
     return out.sort_values("completude_pct").reset_index(drop=True)
+
+
+def supplier_schedule(achats):
+    """Échéancier fournisseur daté pour la prévision : reste à payer par date.
+
+    Une ligne par facture fournisseur non réglée (date d'échéance, montant
+    restant positif). None si le module Achats n'est pas renseigné, pour
+    distinguer « non renseigné » de « rien à payer ».
+    """
+    if achats is None or not len(achats):
+        return None
+    analysis = achats_analysis(achats)
+    due = analysis[analysis["reste_a_payer"] > 0]
+    out = pd.DataFrame({
+        "date": pd.to_datetime(due["date_echeance"], errors="coerce"),
+        "amount": due["reste_a_payer"].astype(float),
+    }).dropna(subset=["date"])
+    return out.reset_index(drop=True)
