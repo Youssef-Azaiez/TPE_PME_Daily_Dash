@@ -319,6 +319,25 @@ def overdue_summary(invoices: pd.DataFrame, today=None) -> dict:
 
 
 
+
+def _expected_invoices(invoices):
+    """Factures encore attendues pour la prévision.
+
+    Exclut les factures soldées (déjà encaissées, jamais recomptées) et en
+    litige (encaissement incertain). Utilise le solde restant après
+    paiements partiels/déclarés quand il est connu, sinon le montant.
+    """
+    if invoices is None or not len(invoices):
+        return None
+    inv = invoices.copy()
+    if "statut_rapprochement" in inv.columns:
+        inv = inv[~inv["statut_rapprochement"].isin(["soldee", "litige"])]
+    if "solde_restant" in inv.columns:
+        inv["amount"] = inv["solde_restant"].fillna(inv["amount"]).clip(lower=0)
+    inv = inv[inv["amount"] > 0]
+    return inv if len(inv) else None
+
+
 def forecast_with_schedule(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
                            horizons=(30, 60, 90), today=None,
                            opening_balance: float = 0.0) -> pd.DataFrame:
@@ -332,9 +351,10 @@ def forecast_with_schedule(df: pd.DataFrame, invoices: pd.DataFrame | None = Non
     rows = []
     for h in horizons:
         expected = 0.0
-        if invoices is not None and len(invoices):
-            window = invoices[(invoices["due_date"] > today) &
-                              (invoices["due_date"] <= today + pd.Timedelta(days=h))]
+        pending = _expected_invoices(invoices)
+        if pending is not None:
+            window = pending[(pending["due_date"] > today) &
+                             (pending["due_date"] <= today + pd.Timedelta(days=h))]
             expected = float(window["amount"].sum())
         # Anti double comptage : créances attendues vs moyenne historique, on retient le max.
         inflow = max(avg_in * h / 30, expected)
@@ -579,7 +599,8 @@ def all_reminders(invoices: pd.DataFrame, sender: str = "Le service comptabilit�
 def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, weeks: int = 13,
                     today=None, client_delay_days: int = 0, revenue_change_pct: float = 0.0,
                     opening_balance: float = 0.0,
-                    exclude_payroll_from_history: bool = False) -> pd.DataFrame:
+                    exclude_payroll_from_history: bool = False,
+                    inflow_factor: float = 1.0, outflow_factor: float = 1.0) -> pd.DataFrame:
     """Prévision glissante. Le solde initial est explicite (solde d'ouverture
     avant la première opération importée). Les charges classées en salaires
     sont exclues de la moyenne historique si la paie est ajoutée séparément.
@@ -604,16 +625,17 @@ def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, week
         start = today + pd.Timedelta(weeks=w - 1)
         end = today + pd.Timedelta(weeks=w)
         expected = 0.0
-        if invoices is not None and len(invoices):
-            due = invoices["due_date"] + pd.Timedelta(days=client_delay_days)
-            expected = float(invoices.loc[(due >= start) & (due < end), "amount"].sum())
+        pending = _expected_invoices(invoices)
+        if pending is not None:
+            due = pending["due_date"] + pd.Timedelta(days=client_delay_days)
+            expected = float(pending.loc[(due >= start) & (due < end), "amount"].sum())
         # Anti double comptage : les factures attendues remplacent la
         # moyenne d'encaissements quand elles la dépassent, au lieu de s'y ajouter.
-        inflow = max(avg_in, expected)
-        net = inflow + avg_out
+        inflow = max(avg_in, expected) * inflow_factor
+        net = inflow + avg_out * outflow_factor
         balance += net
         rows.append({"semaine": w, "debut": start, "encaissements_moyens": round(avg_in, 2),
-                     "decaissements_moyens": round(avg_out, 2),
+                     "decaissements_moyens": round(avg_out * outflow_factor, 2),
                      "factures_a_echoir": round(expected, 2), "encaissement_retenu": round(inflow, 2),
                      "flux_net": round(net, 2), "solde_projete": round(balance, 2)})
     return pd.DataFrame(rows)
@@ -634,9 +656,13 @@ def health_indicators(df: pd.DataFrame, invoices: pd.DataFrame | None = None, to
         overdue = invoices[invoices["due_date"] < today]
         if len(overdue):
             dso = int((today - overdue["due_date"]).dt.days.mean())
+    fresh = data_freshness(df, today=today)
     return {"solde": round(balance, 2), "decaissements_mensuels_moyens": round(avg_out, 2),
             "flux_net_mensuel_moyen": round(avg_net, 2), "runway_mois": runway,
-            "retard_moyen_jours": dso}
+            "retard_moyen_jours": dso,
+            "derniere_operation": fresh["derniere_operation"],
+            "donnees_obsoletes": fresh["obsolete"],
+            "anciennete_donnees_jours": fresh["jours"]}
 
 def period_delta(df: pd.DataFrame, start, end) -> dict:
     """Compare deux périodes de même durée, bornes inclusives."""
@@ -789,7 +815,9 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
                                  today=None, client_delay_days: int = 0,
                                  revenue_change_pct: float = 0.0,
                                  charges_rate: float = 0.42,
-                                 opening_balance: float = 0.0) -> pd.DataFrame:
+                                 opening_balance: float = 0.0,
+                                 inflow_factor: float = 1.0,
+                                 outflow_factor: float = 1.0) -> pd.DataFrame:
     """Prévision 13 semaines incluant la paie comme décaissement programmé.
 
     Le coût employeur estimé est réparti sur les semaines contenant le
@@ -797,7 +825,7 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
     « Salaires et charges sociales » sont exclus de la moyenne historique
     par weekly_forecast afin d'éviter le double comptage avec cette estimation.
     """
-    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance, exclude_payroll_from_history=employees is not None and len(employees) > 0)
+    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance, exclude_payroll_from_history=employees is not None and len(employees) > 0, inflow_factor=inflow_factor, outflow_factor=outflow_factor)
     if employees is None or not len(employees):
         base["paie_programmee"] = 0.0
         return base
@@ -1146,3 +1174,86 @@ def consolidated_transactions(df: pd.DataFrame, transfers: pd.DataFrame,
             excluded.update([tr.get("debit_index"), tr.get("credit_index")])
     excluded.discard(None)
     return df.drop(index=[i for i in excluded if i in df.index])
+
+
+# --- Lot D : scénarios et décomposition des flux de prévision ---
+
+SCENARIOS_PREVISION = {
+    "prudent": {"inflow_factor": 0.8, "outflow_factor": 1.1,
+                "hypotheses": "Encaissements retenus à 80 %, décaissements récurrents majorés de 10 %, paie programmée inchangée."},
+    "realiste": {"inflow_factor": 1.0, "outflow_factor": 1.0,
+                 "hypotheses": "Moyennes historiques des 12 dernières semaines, factures à échoir comptées une seule fois, paie programmée le 28."},
+    "optimiste": {"inflow_factor": 1.1, "outflow_factor": 0.95,
+                  "hypotheses": "Encaissements majorés de 10 %, décaissements récurrents réduits de 5 %, paie programmée inchangée."},
+}
+
+
+def forecast_scenarios(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
+                       employees: pd.DataFrame | None = None, weeks: int = 13,
+                       today=None, opening_balance: float = 0.0) -> dict:
+    """Trois scénarios ordonnés prudent <= réaliste <= optimiste, hypothèses incluses.
+
+    Estimations uniquement : aucun solde projeté n'est un solde bancaire garanti.
+    """
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    fresh = data_freshness(df, today=today)
+    out = {}
+    for name, params in SCENARIOS_PREVISION.items():
+        frame = weekly_forecast_with_payroll(
+            df, invoices, employees, weeks=weeks, today=today,
+            opening_balance=opening_balance,
+            inflow_factor=params["inflow_factor"],
+            outflow_factor=params["outflow_factor"])
+        out[name] = {"prevision": frame, "hypotheses": params["hypotheses"],
+                     "solde_final_estime": float(frame["solde_projete"].iloc[-1]) if len(frame) else None}
+    out["fraicheur"] = fresh
+    out["avertissement"] = (
+        f"Données bancaires anciennes : dernière opération il y a {fresh['jours']} jours, "
+        "prévisions à interpréter avec prudence." if fresh["obsolete"] and fresh["jours"] is not None
+        else None)
+    out["mention"] = "Projections estimées à partir des données importées, pas des soldes bancaires garantis."
+    return out
+
+
+def forecast_breakdown(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
+                       employees: pd.DataFrame | None = None, today=None,
+                       opening_balance: float = 0.0) -> dict:
+    """Décomposition explicite des flux utilisés par la prévision.
+
+    Distingue solde actuel, historique, récurrents, factures à échoir,
+    factures déjà encaissées (exclues), paie, fournisseurs et exceptionnel.
+    Les échéances fournisseurs ne sont pas renseignées dans les données
+    actuelles : valeur None explicite plutôt qu'un zéro trompeur.
+    """
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    recent = df[(df["date"] > today - pd.Timedelta(weeks=12)) & (df["date"] <= today)] if len(df) else df
+    hist_in = float(recent.loc[recent["amount"] > 0, "amount"].sum()) if len(recent) else 0.0
+    payroll_cat = normalize("Salaires et charges sociales")
+    recurring_out = recent[(recent["amount"] < 0)
+                           & (recent["category"].map(normalize) != payroll_cat)] if len(recent) and "category" in recent.columns else recent[recent["amount"] < 0] if len(recent) else recent
+    pending = _expected_invoices(invoices)
+    already_collected = 0.0
+    if invoices is not None and len(invoices):
+        if "montant_regle" in invoices.columns:
+            already_collected = float(invoices["montant_regle"].fillna(0).sum())
+        elif "montant_declare_regle" in invoices.columns:
+            already_collected = float(invoices["montant_declare_regle"].fillna(0).sum())
+    exceptional = 0.0
+    if len(recent) and "category" in recent.columns:
+        flagged = anomalies(recent)
+        exceptional = float(flagged.loc[flagged["amount"] < 0, "amount"].sum()) if len(flagged) else 0.0
+    return {
+        "solde_actuel_estime": round(float(opening_balance) + float(df["amount"].sum()), 2),
+        "solde_ouverture": round(float(opening_balance), 2),
+        "encaissements_historiques_12_semaines": round(hist_in, 2),
+        "encaissements_recurrents_hebdomadaires": round(hist_in / 12, 2),
+        "factures_clients_a_echoir": round(float(pending["amount"].sum()), 2) if pending is not None else 0.0,
+        "factures_deja_encaissees_exclues": round(already_collected, 2),
+        "decaissements_recurrents_12_semaines_hors_paie": round(float(recurring_out["amount"].sum()), 2) if len(recurring_out) else 0.0,
+        "salaires_charges_mensuels_estimes": payroll_summary(employees)["cout_employeur_mensuel"] if employees is not None and len(employees) else None,
+        "echeances_fournisseurs": None,
+        "echeances_fournisseurs_note": "Non renseignées dans les données importées : non incluses dans la prévision.",
+        "depenses_exceptionnelles_12_semaines": round(exceptional, 2),
+        "fraicheur": data_freshness(df, today=today),
+        "mention": "Estimations, pas des soldes bancaires garantis.",
+    }

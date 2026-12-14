@@ -29,7 +29,8 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   contract_alerts, data_freshness, office_expenses, preprocess_chantiers, purchase_summary, validate_employees,
                   weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties,
-                  consolidated_transactions, find_duplicates, find_internal_transfers)
+                  consolidated_transactions, find_duplicates, find_internal_transfers,
+                  forecast_breakdown, forecast_scenarios)
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
@@ -644,7 +645,36 @@ with tab_top:
 if tab_prev is not None:
   with tab_prev:
     st.subheader("Prévision de trésorerie")
-    st.caption("Hypothèses : moyennes des 3 derniers mois ; créances attendues comptées une seule fois (max entre moyenne et factures à échoir) ; paie programmée le 28 si salariés chargés.")
+    st.caption("⚠️ Projections estimées à partir des données importées, pas des soldes bancaires garantis. "
+               "Hypothèses : moyennes des 3 derniers mois ; créances attendues comptées une seule fois "
+               "(max entre moyenne et factures à échoir, factures déjà encaissées exclues) ; "
+               "paie programmée le 28 si salariés chargés, exclue de la moyenne historique.")
+    _scenarios = forecast_scenarios(df, unpaid_invoices, employees, opening_balance=opening_balance)
+    if _scenarios["avertissement"] and not st.session_state.get("demo"):
+        st.warning("⚠️ " + _scenarios["avertissement"])
+    st.subheader("Scénarios à 13 semaines (estimations)")
+    _sc_rows = []
+    for _name, _label in (("prudent", "Prudent"), ("realiste", "Réaliste"), ("optimiste", "Optimiste")):
+        _sc = _scenarios[_name]
+        _sc_rows.append({"Scénario": _label,
+                         "Solde estimé à 13 semaines (€)": _sc["solde_final_estime"],
+                         "Hypothèses": _sc["hypotheses"]})
+    show(pd.DataFrame(_sc_rows))
+    with st.expander("Décomposition des flux utilisés par la prévision"):
+        _bd = forecast_breakdown(df, unpaid_invoices, employees, opening_balance=opening_balance)
+        _labels = {
+            "solde_ouverture": "Solde d'ouverture saisi (€)",
+            "solde_actuel_estime": "Solde actuel estimé, ouverture + mouvements (€)",
+            "encaissements_historiques_12_semaines": "Encaissements historiques, 12 semaines (€)",
+            "encaissements_recurrents_hebdomadaires": "Encaissements récurrents prévisionnels, par semaine (€)",
+            "factures_clients_a_echoir": "Factures clients à échoir, solde restant (€)",
+            "factures_deja_encaissees_exclues": "Factures déjà encaissées, exclues de la prévision (€)",
+            "decaissements_recurrents_12_semaines_hors_paie": "Décaissements récurrents, 12 semaines hors paie (€)",
+            "salaires_charges_mensuels_estimes": "Salaires et charges, coût employeur mensuel estimé (€)",
+            "depenses_exceptionnelles_12_semaines": "Dépenses exceptionnelles détectées, 12 semaines (€)",
+        }
+        show(pd.DataFrame([{"Flux": _labels[k], "Montant": _bd[k]} for k in _labels]))
+        st.caption("Échéances fournisseurs : " + _bd["echeances_fournisseurs_note"])
     show(forecast_with_schedule(df, unpaid_invoices, opening_balance=opening_balance))
     st.subheader("Prévision glissante sur 13 semaines et scénarios")
     st.caption("Le standard des outils de cash management : simulez un retard de paiement client "
