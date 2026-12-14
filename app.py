@@ -17,7 +17,7 @@ from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
-from db import fetch_audit, insert_audit, supabase_config
+from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
                   caution_alerts, validation_queue,
@@ -342,6 +342,28 @@ if invoices_file is not None:
         audit("Import factures clients", invoices_file.name)
     except Exception as e:  # noqa: BLE001
         st.error(f"Erreur de lecture des factures : {e}")
+
+# --- Persistance métier : sauvegarde et rechargement depuis la base ---
+if df is not None and can(role, "prevision"):
+    with st.sidebar:
+        st.header("💾 Base de données")
+        if st.button("Sauvegarder les données actuelles", width="stretch"):
+            payload = {}
+            for name, frame in (("transactions", df), ("factures", invoices),
+                                ("salaries", employees), ("chantiers", chantiers)):
+                if frame is not None:
+                    payload[name] = frame.astype(object).where(pd.notna(frame), None).to_dict("records")
+            ok = save_state(supabase_config(configured_secrets), "donnees-metier",
+                            payload, st.session_state.get("username", ""))
+            if ok:
+                audit("Sauvegarde base de données", ", ".join(payload))
+                st.success("Données sauvegardées dans la base.")
+            else:
+                st.warning("Base non configurée ou injoignable : rien n'a été sauvegardé.")
+        saved = load_state(supabase_config(configured_secrets), "donnees-metier")
+        if saved:
+            st.caption(f"Dernière sauvegarde : {str(saved.get('updated_at', ''))[:16].replace('T', ' ')} "
+                       f"par {saved.get('updated_by') or 'inconnu'}")
 
 if df is None:
     st.info("💡 Chargez votre export bancaire ou lancez la démonstration pour commencer.")

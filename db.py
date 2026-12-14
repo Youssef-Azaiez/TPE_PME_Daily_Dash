@@ -66,3 +66,27 @@ def fetch_audit(config, limit: int = 500) -> list[dict]:
             "action": row.get("action", ""), "detail": row.get("detail", ""),
         })
     return entries
+
+
+def save_state(config, key: str, data: dict, updated_by: str = "") -> bool:
+    """Enregistre un jeu de données métier (JSON) ; False si base absente."""
+    if not config:
+        return False
+    try:
+        _request(config, "POST", "app_state?on_conflict=id",
+                 {"id": key, "data": data, "updated_by": updated_by})
+        return True
+    except Exception:
+        return False
+
+
+def load_state(config, key: str) -> dict | None:
+    """Relit un jeu de données métier enregistré ; None si absent/indisponible."""
+    if not config:
+        return None
+    try:
+        rows = _request(config, "GET",
+                        f"app_state?id=eq.{key}&select=data,updated_at,updated_by") or []
+        return rows[0] if rows else None
+    except Exception:
+        return None
