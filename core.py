@@ -165,6 +165,11 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
     )
     df = df.loc[~invalid].copy()
     df["category"] = [categorize(cp, amt, rules) for cp, amt in zip(df["counterparty"], df["amount"])]
+    # Jeu vide ou tout rejeté : conserver des types exploitables en aval
+    # (prévisions, indicateurs) au lieu de colonnes float64 vides.
+    df["date"] = pd.to_datetime(df["date"])
+    df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
+    df["category"] = df["category"].astype(str) if len(df) else pd.Series(dtype=str, index=df.index)
     out = df.sort_values("date").reset_index(drop=True)
     out.attrs["rejected_rows"] = rejected.reset_index(drop=True).to_dict("records")
     return out
