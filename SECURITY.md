@@ -53,3 +53,23 @@ Signaler les vulnérabilités au mainteneur sans publier de données sensibles n
   soldes bancaires.
 - Sauvegardes locales JSON : contiennent les données importées, à stocker
   comme des documents sensibles ; elles sont exclues de Git.
+
+## Durcissement lot G (branche de stabilisation)
+
+- Permissions granulaires par rôle : import, sauvegarde, restauration,
+  validations et export réservés à admin et user ; salariés et historique
+  réservés à admin ; viewer en consultation seule.
+- Purge complète de la session à la déconnexion et à l'expiration
+  (30 minutes) : seule la clé du compteur anti-force-brute survit.
+- Uploads validés sur taille, extension et signature de contenu
+  (XLSX = archive ZIP, CSV = texte sans octet nul, sauvegarde = JSON).
+- Messages d'erreur sans détail technique ni secret ; les données
+  dynamiques injectées en HTML sont échappées.
+- `.venv/` et `venv/`, secrets, sauvegardes locales et fichiers de
+  données sont exclus de Git par `.gitignore`.
+- Contrôles IBAN/NIR : format et clés de contrôle uniquement, jamais une
+  vérification d'identité ni de l'existence d'un compte.
+- Charges patronales et coût employeur : estimations indicatives, pas
+  des calculs de paie officiels.
+- CI : workflow préparé dans le dépôt mais pas encore actif sur GitHub
+  (voir README) ; les contrôles sont exécutés localement.

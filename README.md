@@ -81,8 +81,12 @@ utilisateur.
 - `app.py` — interface Streamlit et visualisations Altair.
 - `auth.py` — authentification, rôles, journal d'audit.
 - `demo_pilotage.py` et `data/` — données de démonstration fictives.
-- `tests/test_core.py` — 54 tests unitaires, lancés automatiquement par
-  GitHub Actions à chaque modification.
+- `btp.py` — modules BTP réels (achats, cautions, documents,
+  sous-traitants, échéances, validations) par imports CSV/XLSX validés.
+- `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
+- `backup.py` — sauvegarde et restauration locales JSON avec SHA-256.
+- `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
+- `tests/` — 100 tests unitaires.
 
 ## Lancer en local
 
@@ -148,12 +152,25 @@ reste fonctionne à l'identique. Variables reconnues : `APP_ENV`
 (`development` par défaut, `production` pour interdire les comptes démo),
 `SUPABASE_URL`, `SUPABASE_KEY`.
 
-Modules encore en démonstration (données fictives étiquetées 🧪 dans
-l'interface) : documents salariés/chantiers/sous-traitants, cautions,
-achats, échéances administratives, validations internes. Les imports
-réels existent pour la banque, les factures, les salariés, les chantiers,
-les coûts et les répertoires.
+Modules BTP réels par import CSV/XLSX : achats, cautions et retenues,
+documents (salariés, fournisseurs, sous-traitants, chantiers),
+sous-traitants, échéances administratives, validations internes. Hors
+démonstration, un module sans import affiche « non renseigné » ; la
+démonstration reste étiquetée 🧪 fictive. Le dirigeant agrège les
+modules réels, le centre de notifications priorise factures en retard,
+échéances, documents expirés, dépassements et validations, et les
+filtres transversaux (période, chantier, client, fournisseur, statut,
+catégorie) s'appliquent au dirigeant et aux notifications.
 
-Qualité : 54 tests unitaires (`pytest tests/ -q`), `ruff check .`,
-`bandit -r app.py core.py auth.py db.py backup.py core_operations.py -ll`,
-compilation vérifiée en CI à chaque push et pull request.
+Qualité : 100 tests unitaires (`pytest tests/ -q`), `ruff check .`,
+`bandit -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py security.py -ll`
+(0 high, 0 medium), compilation Python vérifiée.
+
+CI : le workflow `.github/workflows/tests.yml` de cette branche décrit
+compilation, Ruff, Bandit et pytest sur `main`, `feature/**` et les
+pull requests. Il n'est pas encore actif sur GitHub : le connecteur de
+publication refuse les fichiers workflow (403). Pour l'activer, créer ou
+remplacer le fichier via l'interface GitHub (Actions ou édition du
+fichier dans le dépôt) avec le contenu exact de cette branche, puis
+vérifier le premier run. Ne pas considérer la CI comme verte tant que
+ce run n'a pas eu lieu.

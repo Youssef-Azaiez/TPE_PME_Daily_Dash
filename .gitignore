@@ -21,3 +21,4 @@ uploads/
 .venv/
 *.json.bak
 daily-dash-sauvegarde*.json
+venv/

@@ -22,6 +22,7 @@ from btp import (achats_analysis, documents_analysis, normalize_btp,
                  sous_traitants_analysis, supplier_due)
 from backup import build_backup, frame_to_records, read_backup, restore_datasets
 from dashboard import apply_cross_filters, executive_dashboard, notifications
+from security import purge_session, safe_error_message, validate_upload, MAX_BACKUP_BYTES
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
@@ -175,9 +176,7 @@ with st.sidebar:
         st.success(f"Connecté : {st.session_state['username']} ({st.session_state['role']})")
         if st.button("Se déconnecter"):
             audit("Déconnexion")
-            for key in list(st.session_state.keys()):
-                if key not in ("attempts",):
-                    st.session_state.pop(key, None)
+            purge_session(st.session_state)
             st.rerun()
     else:
         username = st.text_input("Identifiant")
@@ -207,9 +206,7 @@ with st.sidebar:
             st.caption("Comptes de démonstration : admin / admin-demo, user / user-demo, viewer / viewer-demo. Données fictives uniquement.")
 role = st.session_state.get("role")
 if role and session_expired(st.session_state.get("last_activity", 0), time.time()):
-    for key in list(st.session_state.keys()):
-        if key not in ("attempts",):
-            st.session_state.pop(key, None)
+    purge_session(st.session_state)
     role = None
     st.warning("Session expirée après 30 minutes d'inactivité, reconnectez-vous.")
 elif role:
@@ -267,17 +264,18 @@ with st.sidebar:
 
 # --- Lecture sécurisée des fichiers importés (taille et format contrôlés) ---
 def read_table(file):
-    """Lit un fichier contrôlé, avec limite de taille et extension explicite."""
-    if getattr(file, "size", 0) > 10 * 1024 * 1024:
-        raise ValueError("Fichier trop volumineux (maximum 10 Mo).")
-    suffix = file.name.rsplit(".", 1)[-1].lower() if "." in file.name else ""
+    """Lit un fichier contrôlé : taille, extension et signature de contenu."""
+    head = b""
+    try:
+        pos = file.tell()
+        head = file.read(512)
+        file.seek(pos)
+    except Exception:
+        head = b""
+    suffix = validate_upload(file.name, getattr(file, "size", 0), head)
     if suffix == "csv":
         return pd.read_csv(file, sep=None, engine="python", on_bad_lines="error")
-    if suffix == "xlsx":
-        return pd.read_excel(file, engine="openpyxl")
-    if suffix == "xls":
-        raise ValueError("Le format .xls ancien n'est pas activé dans cette version. Enregistrez le fichier au format .xlsx ou .csv.")
-    raise ValueError("Format de fichier non pris en charge.")
+    return pd.read_excel(file, engine="openpyxl")
 
 
 df = None
@@ -310,7 +308,7 @@ if uploaded:
         if len(frames) > 1:
             st.info(f"{len(frames)} comptes consolidés : {', '.join(frames)}")
     except Exception as e:  # noqa: BLE001
-        st.error(f"Erreur de lecture du fichier : {e}")
+        st.error(safe_error_message("Import bancaire", e))
 elif demo or st.session_state.get("demo"):
     if not st.session_state.get("demo"):
         audit("Lancement de la démonstration")
@@ -329,21 +327,21 @@ if employees_file is not None:
         employees = preprocess_employees(read_table(employees_file).astype(str))
         audit("Import fiches salariés", employees_file.name)
     except Exception as e:  # noqa: BLE001
-        st.error(f"Erreur de lecture des fiches salariés : {e}")
+        st.error(safe_error_message("Import salariés", e))
 
 if clients_file is not None:
     try:
         clients = read_table(clients_file)
         audit("Import répertoire clients", f"{len(clients)} ligne(s)")
     except Exception as e:  # noqa: BLE001
-        st.error(f"Erreur de lecture du répertoire clients : {e}")
+        st.error(safe_error_message("Import clients", e))
 
 if suppliers_file is not None:
     try:
         suppliers = read_table(suppliers_file)
         audit("Import répertoire fournisseurs", f"{len(suppliers)} ligne(s)")
     except Exception as e:  # noqa: BLE001
-        st.error(f"Erreur de lecture du répertoire fournisseurs : {e}")
+        st.error(safe_error_message("Import fournisseurs", e))
 
 if clients is not None:
     try:
@@ -364,7 +362,7 @@ if chantiers_file is not None:
         chantiers = preprocess_chantiers(read_table(chantiers_file))
         audit("Import chantiers", f"{chantiers_file.name} · {len(chantiers)} ligne(s)")
     except Exception as e:  # noqa: BLE001
-        st.error(f"Erreur de lecture des chantiers : {e}")
+        st.error(safe_error_message("Import chantiers", e))
         chantiers = None
 
 if chantier_costs_file is not None:
@@ -372,7 +370,7 @@ if chantier_costs_file is not None:
         chantier_costs = read_table(chantier_costs_file)
         audit("Import coûts chantiers", f"{chantier_costs_file.name} · {len(chantier_costs)} ligne(s)")
     except Exception as e:  # noqa: BLE001
-        st.error(f"Erreur de lecture des coûts chantier : {e}")
+        st.error(safe_error_message("Import coûts chantiers", e))
         chantier_costs = None
 
 if invoices_file is not None:
@@ -380,7 +378,7 @@ if invoices_file is not None:
         invoices = preprocess_invoices(read_table(invoices_file))
         audit("Import factures clients", invoices_file.name)
     except Exception as e:  # noqa: BLE001
-        st.error(f"Erreur de lecture des factures : {e}")
+        st.error(safe_error_message("Import factures", e))
 
 for _mod, _file in btp_files.items():
     if _file is not None:
@@ -393,11 +391,11 @@ for _mod, _file in btp_files.items():
                 with st.expander(f"Voir les lignes rejetées ({_mod})"):
                     st.dataframe(pd.DataFrame(_rej), width="stretch", hide_index=True)
         except Exception as e:  # noqa: BLE001
-            st.error(f"Erreur d'import {_mod} : {e}")
+            st.error(safe_error_message(f"Import {_mod}", e))
             btp_data[_mod] = None
 
 # --- Persistance métier : sauvegarde et rechargement depuis la base ---
-if df is not None and can(role, "prevision"):
+if df is not None and can(role, "backup"):
     with st.sidebar:
         st.header("💾 Base de données")
         if st.button("Sauvegarder les données actuelles", width="stretch"):
@@ -412,7 +410,7 @@ if df is not None and can(role, "prevision"):
                 audit("Sauvegarde base de données", ", ".join(payload))
                 st.success("Données sauvegardées dans la base.")
             else:
-                st.warning(f"Base non configurée ou injoignable : rien n'a été sauvegardé. Détail : {ok}")
+                st.warning("Base non configurée ou injoignable : rien n'a été sauvegardé.")
         # Sauvegarde locale complète, indépendante de toute base.
         _local = {name: frame_to_records(frame)
                   for name, frame in (("transactions", df), ("factures", invoices),
@@ -433,7 +431,10 @@ if df is not None and can(role, "prevision"):
                                          max_upload_size=20, key="restore_backup")
         if _restore_file is not None:
             try:
-                _payload = read_backup(_restore_file.getvalue())
+                _raw = _restore_file.getvalue()
+                validate_upload(_restore_file.name, len(_raw), _raw[:512],
+                                allowed=("json",), max_bytes=MAX_BACKUP_BYTES)
+                _payload = read_backup(_raw)
                 _counts = {k: len(v) for k, v in _payload["datasets"].items() if v}
                 st.caption(f"Sauvegarde du {_payload['created_at']} : {_counts}. "
                            "Intégrité vérifiée.")
@@ -479,7 +480,7 @@ if _restored and not _explicit_import:
     st.info("📂 Données restaurées depuis la sauvegarde locale. "
             "Importez un fichier ou lancez la démonstration pour repartir sur d'autres données.")
 
-if df is None and can(role, "prevision"):
+if df is None and can(role, "restore"):
     # Restauration possible dès le démarrage, sans données préalables.
     with st.sidebar:
         st.header("💾 Restauration locale")
@@ -487,7 +488,10 @@ if df is None and can(role, "prevision"):
                                       max_upload_size=20, key="restore_backup_cold")
         if _cold_file is not None:
             try:
-                _cold_payload = read_backup(_cold_file.getvalue())
+                _cold_raw = _cold_file.getvalue()
+                validate_upload(_cold_file.name, len(_cold_raw), _cold_raw[:512],
+                                allowed=("json",), max_bytes=MAX_BACKUP_BYTES)
+                _cold_payload = read_backup(_cold_raw)
                 _cold_counts = {k: len(v) for k, v in _cold_payload["datasets"].items() if v}
                 st.caption(f"Sauvegarde du {_cold_payload['created_at']} : {_cold_counts}. Intégrité vérifiée.")
                 if st.checkbox("Je confirme la restauration de ces données", key="confirm_cold_restore"):
@@ -1056,7 +1060,9 @@ if tab_ech is not None:
                                                btp_data["validations"].copy())
             show(_val)
             _pend = _val[_val["statut"].astype(str).str.lower().str.contains("attente")]
-            for _i, _r in _pend.iterrows():
+            if not can(role, "validations"):
+                st.caption("Validation réservée aux rôles user et admin.")
+            for _i, _r in (_pend.iterrows() if can(role, "validations") else []):
                 _c1, _c2, _c3 = st.columns([3, 1, 1])
                 _c1.write(f"**{_r['libelle']}** · {_r.get('demandeur') or ''} · "
                           f"{fmt_eur(_r['montant']) if pd.notna(_r.get('montant')) else 'sans montant'}")
@@ -1142,7 +1148,7 @@ with tab_data:
         st.caption("Seuls les transferts confirmés sont exclus des encaissements/décaissements "
                    "consolidés ; réinitialiser ou rejeter les réintègre immédiatement.")
 
-    if can(role, "impayes"):
+    if can(role, "export"):
         buffer = io.BytesIO()
         filtered.to_excel(buffer, index=False)
         st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")

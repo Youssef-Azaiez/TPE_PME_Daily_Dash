@@ -11,8 +11,10 @@ import os
 from datetime import datetime, timezone
 
 ROLES = {
-    "admin": {"dashboard", "prevision", "impayes", "salaries", "admin", "directories"},
-    "user": {"dashboard", "prevision", "impayes", "directories"},
+    "admin": {"dashboard", "prevision", "impayes", "salaries", "admin", "directories",
+              "import", "backup", "restore", "validations", "export"},
+    "user": {"dashboard", "prevision", "impayes", "directories",
+             "import", "backup", "restore", "validations", "export"},
     "viewer": {"dashboard"},
 }
 
