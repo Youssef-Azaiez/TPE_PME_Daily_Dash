@@ -16,7 +16,7 @@ def supabase_config(secrets: dict | None = None) -> tuple[str, str] | None:
     secrets = secrets or {}
     url = str(os.getenv("SUPABASE_URL") or secrets.get("SUPABASE_URL") or "").rstrip("/")
     key = str(os.getenv("SUPABASE_KEY") or secrets.get("SUPABASE_KEY") or "")
-    return (url, key) if url and key else None
+    return (url, key) if url.startswith("https://") and key else None
 
 
 def _request(config, method, path, payload=None, prefer="return=minimal"):
@@ -26,7 +26,7 @@ def _request(config, method, path, payload=None, prefer="return=minimal"):
         f"{url}/rest/v1/{path}", data=data, method=method,
         headers={"apikey": key, "Authorization": f"Bearer {key}",
                  "Content-Type": "application/json", "Prefer": prefer})
-    with urllib.request.urlopen(req, timeout=5) as resp:
+    with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310 - URL https validée dans supabase_config
         body = resp.read().decode()
         return json.loads(body) if body else None
 

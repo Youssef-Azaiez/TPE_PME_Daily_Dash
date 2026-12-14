@@ -41,3 +41,15 @@ Les indicateurs et prévisions sont des aides à la décision, pas des soldes ce
 ## Signalement
 
 Signaler les vulnérabilités au mainteneur sans publier de données sensibles ni d'exploit opérationnel dans une issue publique.
+
+## Limites des contrôles
+
+- Paie : contrôles de cohérence indicatifs (SMIC, ratio net/brut), pas un
+  calcul de paie réglementaire.
+- IBAN/NIR : vérification des clés de contrôle uniquement, pas de
+  l'existence du compte ni de l'identité.
+- Indicateurs financiers : dépendent de la qualité des imports ; les
+  prévisions sont des estimations avec hypothèses affichées, pas des
+  soldes bancaires.
+- Sauvegardes locales JSON : contiennent les données importées, à stocker
+  comme des documents sensibles ; elles sont exclues de Git.

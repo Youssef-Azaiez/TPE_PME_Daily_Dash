@@ -3,6 +3,7 @@
 Importez un export bancaire Excel ou CSV, ou lancez la démonstration
 avec des données entièrement fictives.
 """
+import html
 import io
 import os
 import time
@@ -17,6 +18,7 @@ from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
+from backup import build_backup, read_backup
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
@@ -24,7 +26,7 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   chantier_analysis, collection_plan, detect_columns, document_completeness,
                   executive_summary, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
-                  contract_alerts, office_expenses, preprocess_chantiers, purchase_summary, validate_employees,
+                  contract_alerts, data_freshness, office_expenses, preprocess_chantiers, purchase_summary, validate_employees,
                   weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties)
 
@@ -63,6 +65,11 @@ st.markdown("""<style>
 h1 { font-weight: 900; letter-spacing: -.02em; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>""", unsafe_allow_html=True)
+
+
+def demo_banner():
+    """Étiquette explicite : ces modules affichent des données fictives."""
+    st.caption("🧪 Données de démonstration fictives — importez vos fichiers pour vos données réelles.")
 
 
 # --- Formatage des montants au format français ---
@@ -192,8 +199,9 @@ with st.sidebar:
             st.caption("Comptes de démonstration : admin / admin-demo, user / user-demo, viewer / viewer-demo. Données fictives uniquement.")
 role = st.session_state.get("role")
 if role and session_expired(st.session_state.get("last_activity", 0), time.time()):
-    st.session_state.pop("role", None)
-    st.session_state.pop("username", None)
+    for key in list(st.session_state.keys()):
+        if key not in ("attempts",):
+            st.session_state.pop(key, None)
     role = None
     st.warning("Session expirée après 30 minutes d'inactivité, reconnectez-vous.")
 elif role:
@@ -203,7 +211,7 @@ if not role:
     st.stop()
 _display_name = {"admin": "Admin", "user": "Utilisateur", "viewer": "Lecteur"}.get(
     st.session_state.get("username", ""), st.session_state.get("username", "").title())
-st.markdown(f"### 👋 Bienvenue, {_display_name} <span style='color:#A7A9C2;font-size:.95rem'>· rôle {role}</span>",
+st.markdown(f"### 👋 Bienvenue, {html.escape(_display_name)} <span style='color:#A7A9C2;font-size:.95rem'>· rôle {role}</span>",
             unsafe_allow_html=True)
 
 with st.sidebar:
@@ -220,6 +228,9 @@ with st.sidebar:
                                           type=["xlsx", "csv"], max_upload_size=10)
     clients_file = None if read_only else st.file_uploader("Répertoire clients (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
     suppliers_file = None if read_only else st.file_uploader("Répertoire fournisseurs (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
+    chantiers_file = None
+    if can(role, "prevision") and not read_only:
+        chantiers_file = st.file_uploader("Chantiers (CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
     chantier_costs_file = None
     if can(role, "prevision"):
         chantier_costs_file = st.file_uploader("Coûts détaillés par chantier (CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
@@ -328,6 +339,14 @@ if suppliers is not None:
         st.error(f"Répertoire fournisseurs invalide : {e}")
         suppliers = None
 
+if chantiers_file is not None:
+    try:
+        chantiers = preprocess_chantiers(read_table(chantiers_file))
+        audit("Import chantiers", f"{chantiers_file.name} · {len(chantiers)} ligne(s)")
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Erreur de lecture des chantiers : {e}")
+        chantiers = None
+
 if chantier_costs_file is not None:
     try:
         chantier_costs = read_table(chantier_costs_file)
@@ -360,6 +379,32 @@ if df is not None and can(role, "prevision"):
                 st.success("Données sauvegardées dans la base.")
             else:
                 st.warning(f"Base non configurée ou injoignable : rien n'a été sauvegardé. Détail : {ok}")
+        # Sauvegarde locale complète, indépendante de toute base.
+        _local = {name: (frame.astype(str).where(pd.notna(frame), None).to_dict("records")
+                         if frame is not None else [])
+                  for name, frame in (("transactions", df), ("factures", invoices),
+                                      ("salaries", employees), ("chantiers", chantiers),
+                                      ("clients", clients), ("fournisseurs", suppliers),
+                                      ("couts_chantiers", chantier_costs))}
+        st.download_button("⬇️ Sauvegarde locale complète (JSON)",
+                           build_backup(_local, rules, st.session_state.get("username", "")),
+                           file_name="daily-dash-sauvegarde.json", mime="application/json",
+                           width="stretch")
+        _restore_file = st.file_uploader("Restaurer une sauvegarde locale", type=["json"],
+                                         max_upload_size=20, key="restore_backup")
+        if _restore_file is not None:
+            try:
+                _payload = read_backup(_restore_file.getvalue())
+                _counts = {k: len(v) for k, v in _payload["datasets"].items() if v}
+                st.caption(f"Sauvegarde du {_payload['created_at']} : {_counts}. "
+                           "Intégrité vérifiée.")
+                if st.checkbox("Je confirme le remplacement des données de session"):
+                    if st.button("Restaurer maintenant", width="stretch"):
+                        st.session_state["restored_backup"] = _payload
+                        audit("Restauration sauvegarde locale", str(_counts))
+                        st.success("Sauvegarde restaurée en session.")
+            except ValueError as exc:
+                st.error(str(exc))
         saved = load_state(supabase_config(configured_secrets), "donnees-metier")
         if saved:
             st.caption(f"Dernière sauvegarde : {str(saved.get('updated_at', ''))[:16].replace('T', ' ')} "
@@ -384,9 +429,17 @@ if filtered.empty:
 unpaid_invoices = invoices
 if invoices is not None and len(invoices):
     _matched = match_invoices(df, invoices)
-    unpaid_invoices = _matched[~_matched["rapprochee"]].drop(columns=["rapprochee", "date_encaissement"])
+    unpaid_invoices = _matched[~_matched["rapprochee"]].copy()
+    # Paiements partiels : seul le solde restant est encore attendu.
+    if "solde_restant" in unpaid_invoices.columns:
+        unpaid_invoices["amount"] = unpaid_invoices["solde_restant"]
+    unpaid_invoices = unpaid_invoices.drop(columns=["rapprochee", "date_encaissement"], errors="ignore")
 
 st.caption(f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')} · données fictives de démonstration" if st.session_state.get("demo") else f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')}")
+_fresh = data_freshness(df)
+if _fresh["obsolete"] and not st.session_state.get("demo"):
+    st.warning(f"⚠️ Données bancaires anciennes : dernière opération il y a {_fresh['jours']} jours. "
+               "Les prévisions peuvent être faussées.")
 k = kpis(filtered)
 delta = period_delta(df, start, end)
 health = health_indicators(df, unpaid_invoices, opening_balance=opening_balance)
@@ -534,7 +587,7 @@ with tab_top:
 if tab_prev is not None:
   with tab_prev:
     st.subheader("Prévision de trésorerie")
-    st.caption("Projection à partir du flux net moyen des 3 derniers mois, factures à échoir incluses.")
+    st.caption("Hypothèses : moyennes des 3 derniers mois ; créances attendues comptées une seule fois (max entre moyenne et factures à échoir) ; paie programmée le 28 si salariés chargés.")
     show(forecast_with_schedule(df, unpaid_invoices, opening_balance=opening_balance))
     st.subheader("Prévision glissante sur 13 semaines et scénarios")
     st.caption("Le standard des outils de cash management : simulez un retard de paiement client "
@@ -653,6 +706,7 @@ if tab_sal is not None:
                             width="stretch")
             st.subheader("📁 Dossiers salariés : complétude documentaire")
             st.caption("Contrat signé, pièce d'identité, RIB, Carte Vitale, visite médicale, formation sécurité.")
+            demo_banner()
             show(document_completeness(DEMO_SALARIE_DOCS, SALARIE_DOCS))
             st.caption("L'historique complet des actions est dans l'onglet 🕘 Historique.")
             st.subheader("Effectif (données sensibles masquées)")
@@ -689,14 +743,18 @@ if tab_ch is not None:
                             width="stretch")
             st.subheader("📁 Dossiers chantiers : complétude documentaire")
             st.caption("Marché signé, ordre de service, assurance, plan de prévention, caution, PV de réception, DGD.")
+            demo_banner()
             show(document_completeness(DEMO_CHANTIER_DOCS, CHANTIER_DOCS))
             st.subheader("🔒 Cautions et retenues de garantie")
+            demo_banner()
             show(caution_alerts(DEMO_CAUTIONS).rename(columns={"statut": "statut_caution"}))
             st.subheader("🛒 Achats par chantier")
+            demo_banner()
             show(purchase_summary(DEMO_ACHATS).rename(columns={"facture": "facture_achat"}))
             st.subheader("👷 Sous-traitants : documents à valider")
             st.caption("Kbis, URSSAF, assurance décennale, contrat, agrément, attestation de vigilance. "
                        "Un dossier incomplet = risque juridique et de paiement direct.")
+            demo_banner()
             show(document_completeness(DEMO_SOUS_TRAITANTS, SOUS_TRAITANT_DOCS))
             show(analysis.rename(columns={"facture": "facture_ch"})[["chantier", "tresorerie_bloquee",
                  "reste_a_facturer", "reste_a_encaisser", "client", "marche", "facture_ch",
@@ -731,6 +789,7 @@ if tab_ech is not None:
     with tab_ech:
         st.subheader("📅 Échéances administratives")
         st.caption("URSSAF, TVA, paie, assurances, contrôles : rien ne doit être découvert au dernier moment.")
+        demo_banner()
         show(admin_deadlines(DEMO_ECHEANCES))
         st.subheader("🏢 Dépenses du bureau")
         st.caption("Loyer, énergie, télécoms, fournitures, assurances, frais bancaires, "
@@ -752,6 +811,7 @@ if tab_ech is not None:
             show(office)
         st.subheader("✅ Validations internes en attente")
         st.caption("Demandes d'achat, locations, congés : qui demande, combien, depuis quand, qui valide.")
+        demo_banner()
         queue = validation_queue(DEMO_VALIDATIONS)
         if queue.empty:
             st.success("Aucune validation en attente.")

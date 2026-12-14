@@ -81,7 +81,7 @@ utilisateur.
 - `app.py` — interface Streamlit et visualisations Altair.
 - `auth.py` — authentification, rôles, journal d'audit.
 - `demo_pilotage.py` et `data/` — données de démonstration fictives.
-- `tests/test_core.py` — 20 tests unitaires, lancés automatiquement par
+- `tests/test_core.py` — 54 tests unitaires, lancés automatiquement par
   GitHub Actions à chaque modification.
 
 ## Lancer en local
@@ -118,3 +118,42 @@ d'ouverture publique avant tout usage avec des données réelles.
 Répertoires clients et fournisseurs importables en CSV/XLSX avec contrôle
 des emails et doublons, et contrôle des coûts par chantier : budget,
 engagé, facturé, payé, reste à payer et écart budgétaire.
+
+## Utilisation locale (sans base de données)
+
+L'application fonctionne intégralement en local, sans Supabase :
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate        # Windows ; source .venv/bin/activate sous Linux/macOS
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Imports CSV/XLSX : exports bancaires, factures clients, fiches salariés,
+chantiers, coûts par chantier, répertoires clients/fournisseurs. Les lignes
+illisibles sont rejetées avec un motif et leur numéro de ligne source ;
+aucun montant invalide ou non fini n'entre dans les indicateurs.
+
+Sauvegarde locale : bouton « Sauvegarde locale complète (JSON) » dans la
+barre latérale (transactions, factures, salariés, chantiers, clients,
+fournisseurs, coûts, règles, date, somme de contrôle SHA-256).
+Restauration : réimporter le fichier, vérifier le récapitulatif, confirmer
+explicitement le remplacement. Une sauvegarde altérée est refusée.
+
+Supabase est facultatif : s'il est configuré dans les secrets Streamlit
+(`SUPABASE_URL` en https et `SUPABASE_KEY`), l'historique des actions est
+permanent et partagé. Sans lui, l'historique reste en session et tout le
+reste fonctionne à l'identique. Variables reconnues : `APP_ENV`
+(`development` par défaut, `production` pour interdire les comptes démo),
+`SUPABASE_URL`, `SUPABASE_KEY`.
+
+Modules encore en démonstration (données fictives étiquetées 🧪 dans
+l'interface) : documents salariés/chantiers/sous-traitants, cautions,
+achats, échéances administratives, validations internes. Les imports
+réels existent pour la banque, les factures, les salariés, les chantiers,
+les coûts et les répertoires.
+
+Qualité : 54 tests unitaires (`pytest tests/ -q`), `ruff check .`,
+`bandit -r app.py core.py auth.py db.py backup.py core_operations.py -ll`,
+compilation vérifiée en CI à chaque push et pull request.
