@@ -52,7 +52,12 @@ Signaler les vulnérabilités au mainteneur sans publier de données sensibles n
   prévisions sont des estimations avec hypothèses affichées, pas des
   soldes bancaires.
 - Sauvegardes locales JSON : contiennent les données importées, à stocker
-  comme des documents sensibles ; elles sont exclues de Git.
+  comme des documents sensibles ; elles sont exclues de Git. Le
+  chiffrement par mot de passe (PBKDF2-HMAC-SHA256 600 000 itérations,
+  sel aléatoire, Fernet AES-128-CBC + HMAC via `cryptography`) est
+  recommandé dès que la sauvegarde contient des données salariales ou
+  bancaires réelles. Le mot de passe n'est ni stocké ni journalisé ;
+  sa perte rend la sauvegarde chiffrée irrécupérable.
 
 ## Durcissement lot G (branche de stabilisation)
 

@@ -20,7 +20,8 @@ from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
 from btp import (achats_analysis, documents_analysis, normalize_btp,
                  sous_traitants_analysis, supplier_due, supplier_schedule)
-from backup import build_backup, frame_to_records, read_backup, restore_datasets
+from backup import (build_backup, frame_to_records, is_encrypted_backup,
+                    read_backup, restore_datasets)
 from dashboard import apply_cross_filters, executive_dashboard, notifications
 from formatting import fmt_eur, format_frame
 from security import purge_session, safe_error_message, validate_upload, MAX_BACKUP_BYTES
@@ -30,6 +31,7 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   caution_alerts, validation_queue,
                   chantier_analysis, collection_plan, detect_columns, document_completeness,
                   executive_summary, health_indicators, invoice_key, make_decision, match_invoices,
+                  decisions_from_json, decisions_to_json,
                   merge_accounts, monthly_cashflow,
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
                   contract_alerts, data_freshness, office_expenses, preprocess_chantiers, purchase_summary, validate_employees,
@@ -174,6 +176,15 @@ _display_name = {"admin": "Admin", "user": "Utilisateur", "viewer": "Lecteur"}.g
 st.markdown(f"### 👋 Bienvenue, {html.escape(_display_name)} <span style='color:#A7A9C2;font-size:.95rem'>· rôle {role}</span>",
             unsafe_allow_html=True)
 
+# Paramètres restaurés (solde d'ouverture, prévisions) : appliqués avant
+# la création des widgets, Streamlit interdisant de modifier l'état
+# d'un widget déjà instancié dans le même passage.
+_pending_settings = st.session_state.pop("pending_settings", None)
+if _pending_settings:
+    st.session_state["opening_balance_value"] = float(_pending_settings.get("opening_balance") or 0.0)
+    _fc = _pending_settings.get("forecast") or {}
+    st.session_state["forecast_delay_days"] = int(_fc.get("client_delay_days") or 0)
+    st.session_state["forecast_revenue_change"] = int(_fc.get("revenue_change_pct") or 0)
 with st.sidebar:
     st.header("📂 Données")
     read_only = not can(role, "prevision")
@@ -208,7 +219,7 @@ with st.sidebar:
     demo = st.button("▶️ Lancer la démonstration (données fictives)", width="stretch")
     opening_balance = st.number_input(
         "Solde d'ouverture (€)",
-        value=0.0,
+        key="opening_balance_value",
         help="Solde bancaire total juste avant la première opération importée. Pour plusieurs comptes, saisissez la somme de leurs soldes d'ouverture.",
     )
     st.caption("Les prévisions utilisent ce solde d'ouverture + les mouvements importés. Ne saisissez pas le solde actuel si les mouvements importés le couvrent déjà.")
@@ -372,11 +383,35 @@ if df is not None and can(role, "backup"):
                                       ("sous_traitants", btp_data["sous_traitants"]),
                                       ("echeances", btp_data["echeances"]),
                                       ("validations", st.session_state.get("validations_locales", btp_data["validations"])))}
+        _settings = {"opening_balance": float(opening_balance),
+                     "forecast": {
+                         "client_delay_days": int(st.session_state.get("forecast_delay_days", 0)),
+                         "revenue_change_pct": int(st.session_state.get("forecast_revenue_change", 0))}}
+        _match_decisions = decisions_to_json(st.session_state.get("decisions_rapprochement", []))
+        _detection_decisions = st.session_state.get("detection_decisions", {})
         st.download_button("⬇️ Sauvegarde locale complète (JSON)",
                            build_backup(_local, rules, st.session_state.get("username", ""),
-                                        decisions=st.session_state.get("detection_decisions", {})),
+                                        decisions=_detection_decisions, settings=_settings,
+                                        match_decisions=_match_decisions),
                            file_name="daily-dash-sauvegarde.json", mime="application/json",
                            width="stretch")
+        _backup_password = st.text_input(
+            "Mot de passe de sauvegarde chiffrée (optionnel, 8 caractères minimum)",
+            type="password", key="backup_password",
+            help="Chiffrement local PBKDF2 + Fernet. Le mot de passe n'est ni stocké "
+                 "ni journalisé ; sans lui, la sauvegarde chiffrée est irrécupérable.")
+        if _backup_password:
+            if len(_backup_password) < 8:
+                st.caption("Mot de passe trop court pour chiffrer (8 caractères minimum).")
+            else:
+                st.download_button(
+                    "⬇️ Sauvegarde locale chiffrée (JSON)",
+                    build_backup(_local, rules, st.session_state.get("username", ""),
+                                 decisions=_detection_decisions, settings=_settings,
+                                 match_decisions=_match_decisions,
+                                 password=_backup_password),
+                    file_name="daily-dash-sauvegarde-chiffree.json",
+                    mime="application/json", width="stretch")
         _restore_file = st.file_uploader("Restaurer une sauvegarde locale", type=["json"],
                                          max_upload_size=20, key="restore_backup")
         if _restore_file is not None:
@@ -384,16 +419,32 @@ if df is not None and can(role, "backup"):
                 _raw = _restore_file.getvalue()
                 validate_upload(_restore_file.name, len(_raw), _raw[:512],
                                 allowed=("json",), max_bytes=MAX_BACKUP_BYTES)
-                _payload = read_backup(_raw)
+                _restore_password = None
+                if is_encrypted_backup(_raw):
+                    _restore_password = st.text_input(
+                        "Mot de passe de cette sauvegarde chiffrée", type="password",
+                        key="restore_password") or None
+                _payload = read_backup(_raw, password=_restore_password)
                 _counts = {k: len(v) for k, v in _payload["datasets"].items() if v}
                 st.caption(f"Sauvegarde du {_payload['created_at']} : {_counts}. "
                            "Intégrité vérifiée.")
+                # Sauvegarde de l'état courant avant tout remplacement.
+                st.download_button(
+                    "⬇️ Sauvegarder l'état actuel avant restauration",
+                    build_backup(_local, rules, st.session_state.get("username", ""),
+                                 decisions=_detection_decisions, settings=_settings,
+                                 match_decisions=_match_decisions),
+                    file_name="daily-dash-avant-restauration.json",
+                    mime="application/json", width="stretch")
                 if st.checkbox("Je confirme le remplacement des données de session"):
                     if st.button("Restaurer maintenant", width="stretch"):
                         # Réinjection réelle : les modules liront ces DataFrames.
                         st.session_state["restored_datasets"] = restore_datasets(_payload)
                         st.session_state["restored_rules"] = _payload.get("rules") or {}
                         st.session_state["detection_decisions"] = _payload.get("decisions") or {}
+                        st.session_state["decisions_rapprochement"] = decisions_from_json(
+                            _payload.get("match_decisions"))
+                        st.session_state["pending_settings"] = _payload.get("settings") or {}
                         st.session_state.pop("demo", None)
                         audit("Restauration sauvegarde locale", str(_counts))
                         st.success("Sauvegarde restaurée : données réinjectées dans les modules.")
@@ -441,7 +492,12 @@ if df is None and can(role, "restore"):
                 _cold_raw = _cold_file.getvalue()
                 validate_upload(_cold_file.name, len(_cold_raw), _cold_raw[:512],
                                 allowed=("json",), max_bytes=MAX_BACKUP_BYTES)
-                _cold_payload = read_backup(_cold_raw)
+                _cold_password = None
+                if is_encrypted_backup(_cold_raw):
+                    _cold_password = st.text_input(
+                        "Mot de passe de cette sauvegarde chiffrée", type="password",
+                        key="restore_password_cold") or None
+                _cold_payload = read_backup(_cold_raw, password=_cold_password)
                 _cold_counts = {k: len(v) for k, v in _cold_payload["datasets"].items() if v}
                 st.caption(f"Sauvegarde du {_cold_payload['created_at']} : {_cold_counts}. Intégrité vérifiée.")
                 if st.checkbox("Je confirme la restauration de ces données", key="confirm_cold_restore"):
@@ -449,6 +505,9 @@ if df is None and can(role, "restore"):
                         st.session_state["restored_datasets"] = restore_datasets(_cold_payload)
                         st.session_state["restored_rules"] = _cold_payload.get("rules") or {}
                         st.session_state["detection_decisions"] = _cold_payload.get("decisions") or {}
+                        st.session_state["decisions_rapprochement"] = decisions_from_json(
+                            _cold_payload.get("match_decisions"))
+                        st.session_state["pending_settings"] = _cold_payload.get("settings") or {}
                         audit("Restauration sauvegarde locale", str(_cold_counts))
                         st.rerun()
             except ValueError as exc:
@@ -726,8 +785,8 @@ if tab_prev is not None:
     st.caption("Le standard des outils de cash management : simulez un retard de paiement client "
                "ou une baisse d'activité et voyez l'effet immédiat sur le solde projeté.")
     sc1, sc2 = st.columns(2)
-    delay = sc1.slider("Retard de paiement client (jours)", 0, 60, 0, step=5)
-    change = sc2.slider("Variation des encaissements (%)", -50, 50, 0, step=5)
+    delay = sc1.slider("Retard de paiement client (jours)", 0, 60, step=5, key="forecast_delay_days")
+    change = sc2.slider("Variation des encaissements (%)", -50, 50, step=5, key="forecast_revenue_change")
     weekly = weekly_forecast_with_payroll(df, unpaid_invoices, employees,
                                           client_delay_days=delay, revenue_change_pct=change,
                                           opening_balance=opening_balance,

@@ -84,7 +84,7 @@ utilisateur.
 - `btp.py` — modules BTP réels (achats, cautions, documents,
   sous-traitants, échéances, validations) par imports CSV/XLSX validés.
 - `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
-- `backup.py` — sauvegarde et restauration locales JSON avec SHA-256.
+- `backup.py` — sauvegarde et restauration locales JSON v2 avec SHA-256, chiffrement par mot de passe optionnel.
 - `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
 - `tests/` — 102 tests unitaires.
 
@@ -139,11 +139,22 @@ chantiers, coûts par chantier, répertoires clients/fournisseurs. Les lignes
 illisibles sont rejetées avec un motif et leur numéro de ligne source ;
 aucun montant invalide ou non fini n'entre dans les indicateurs.
 
-Sauvegarde locale : bouton « Sauvegarde locale complète (JSON) » dans la
-barre latérale (transactions, factures, salariés, chantiers, clients,
-fournisseurs, coûts, règles, date, somme de contrôle SHA-256).
-Restauration : réimporter le fichier, vérifier le récapitulatif, confirmer
+Sauvegarde locale (format v2, les sauvegardes v1 restent lisibles) :
+bouton « Sauvegarde locale complète (JSON) » dans la barre latérale —
+13 catégories de données (transactions, factures, salariés, chantiers,
+clients, fournisseurs, coûts, achats, cautions, documents,
+sous-traitants, échéances, validations), règles de catégorisation,
+décisions de rapprochement et de détection, solde d'ouverture et
+paramètres de prévision, date, somme de contrôle SHA-256.
+Restauration : réimporter le fichier, vérifier le récapitulatif,
+sauvegarder l'état actuel si besoin (bouton dédié), confirmer
 explicitement le remplacement. Une sauvegarde altérée est refusée.
+Chiffrement optionnel par mot de passe (8 caractères minimum) :
+PBKDF2-HMAC-SHA256, 600 000 itérations, sel aléatoire, puis Fernet
+(AES-128-CBC + HMAC) via la bibliothèque `cryptography`, seule
+dépendance ajoutée pour ce chiffrement, sans aucun service réseau.
+Le mot de passe n'est ni stocké ni journalisé ; sans lui, une
+sauvegarde chiffrée est irrécupérable.
 
 Supabase est facultatif : s'il est configuré dans les secrets Streamlit
 (`SUPABASE_URL` en https et `SUPABASE_KEY`), l'historique des actions est
