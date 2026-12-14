@@ -313,6 +313,15 @@ def recurring_charges(df: pd.DataFrame, min_months: int = 3) -> pd.DataFrame:
     ).reset_index()
     g = g[g["months"] >= min_months].copy()
     g["variation_pct"] = ((g["last_amount"].abs() - g["monthly_avg"].abs()) / g["monthly_avg"].abs() * 100).round(1)
+    # Une facture fournisseur mensuelle à montants variables n'est pas un
+    # flux récurrent confirmé : stabilité exigée, sinon à confirmer.
+    spread = charges.groupby(["counterparty", "category"])["amount"].agg(
+        lambda v: (v.abs().max() - v.abs().min()) / v.abs().mean() if v.abs().mean() else 0)
+    g["dispersion_pct"] = [round(float(spread.get((r.counterparty, r.category), 0)) * 100, 1)
+                           for r in g.itertuples()]
+    g["statut_recurrence"] = ["récurrent confirmé" if d <= 10 else "à confirmer"
+                              for d in g["dispersion_pct"]]
+    g["frequence_estimee"] = "mensuelle"
     return g.sort_values("total")
 
 
@@ -371,6 +380,7 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
     df = df.rename(columns=mapping)
     keep = [c for c in (*INVOICE_ALIASES.keys(), "paid_amount") if c in df.columns]
     df = df[keep].copy()
+    raw_amount, raw_due = df["amount"].copy(), df["due_date"].copy()
     for col in ("amount", "paid_amount"):
         if col in df.columns:
             df[col] = df[col].map(parse_amount)
@@ -381,6 +391,28 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
         df["status"] = "à payer"
     if "invoice" not in df.columns:
         df["invoice"] = ""
+    # Aucune facture perdue en silence : rejets tracés avec valeurs sources,
+    # en distinguant échéance absente (non datée) et échéance illisible.
+    rejected = []
+    for idx, row in df.iterrows():
+        reasons = []
+        if pd.isna(row["client"]) or not str(row["client"]).strip():
+            reasons.append("client absent")
+        if pd.isna(row["amount"]):
+            reasons.append("montant illisible")
+        elif row["amount"] <= 0:
+            reasons.append("montant négatif ou nul")
+        if pd.isna(row["due_date"]):
+            reasons.append("échéance absente (non datée)"
+                           if not str(raw_due.loc[idx]).strip()
+                           or str(raw_due.loc[idx]).lower() in ("nan", "none", "nat")
+                           else "échéance illisible (date invalide)")
+        if reasons:
+            rejected.append({"ligne_source": int(idx) + 2,
+                             "client": "" if pd.isna(row["client"]) else str(row["client"]),
+                             "montant_brut": raw_amount.loc[idx],
+                             "echeance_brute": raw_due.loc[idx],
+                             "motif": ", ".join(reasons)})
     df = df.dropna(subset=["client", "amount", "due_date"])
     df = df[df["amount"] > 0].copy()
     status = df["status"].map(normalize)
@@ -396,7 +428,9 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
         df["amount"] = (df["amount"] - df["paid_amount"]).clip(lower=0).round(2)
         df = df[df["amount"] > 0].copy()
     out = df.drop(columns=["paid_amount"], errors="ignore").reset_index(drop=True)
-    return assign_invoice_ids(out, force=True)
+    out = assign_invoice_ids(out, force=True)
+    out.attrs["rejected_rows"] = rejected
+    return out
 
 def overdue_summary(invoices: pd.DataFrame, today=None) -> dict:
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
@@ -1096,6 +1130,182 @@ def all_reminders(invoices: pd.DataFrame, sender: str = "Le service comptabilit�
 
 
 
+# --- Lot 4 : qualité des flux de prévision, récurrents explicites ---
+
+def _finite_number(value, name):
+    """Paramètre financier explicite : booléen, NaN et infini refusés."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} doit être un nombre fini")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} doit être un nombre fini") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{name} doit être un nombre fini")
+    return number
+
+
+def classify_flow_dates(df, today=None, date_col="date", amount_col="amount",
+                        ref_col=None):
+    """Classe chaque flux : daté, non daté, date invalide ou à confirmer.
+
+    Daté passé/aujourd'hui = intégrable au solde ; daté futur = échéance
+    individuelle à confirmer, jamais dans le solde actuel ; sans date ou
+    date illisible = jamais intégré à un jour précis, montant séparé.
+    """
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    result = {"dates": 0, "non_dates": 0, "dates_invalides": 0, "a_confirmer": 0,
+              "montant_non_date": 0.0, "montant_date_invalide": 0.0,
+              "montant_a_confirmer": 0.0, "anomalies": []}
+    if df is None or not len(df) or date_col not in df.columns:
+        result["prevision_incomplete"] = False
+        return result
+    for idx, row in df.iterrows():
+        raw = row.get(date_col)
+        amount = row.get(amount_col)
+        amount = float(amount) if pd.notna(amount) and math.isfinite(float(amount)) else 0.0
+        ref = str(row.get(ref_col, "")) if ref_col else str(row.get("counterparty", idx))
+        if pd.isna(raw) or (isinstance(raw, str) and not raw.strip()):
+            statut, motif = "non daté", "date absente"
+            result["non_dates"] += 1
+            result["montant_non_date"] += amount
+        else:
+            parsed = raw if isinstance(raw, pd.Timestamp) else parse_date(raw)
+            if pd.isna(parsed):
+                statut, motif = "date invalide", "date illisible"
+                result["dates_invalides"] += 1
+                result["montant_date_invalide"] += amount
+            elif pd.Timestamp(parsed).normalize() > today:
+                statut, motif = "à confirmer", "opération datée dans le futur"
+                result["a_confirmer"] += 1
+                result["montant_a_confirmer"] += amount
+            else:
+                result["dates"] += 1
+                continue
+        result["anomalies"].append({"reference": ref, "montant": round(amount, 2),
+                                    "date": "" if pd.isna(raw) else str(raw),
+                                    "motif": motif, "statut": statut})
+    for key in ("montant_non_date", "montant_date_invalide", "montant_a_confirmer"):
+        result[key] = round(result[key], 2)
+    result["prevision_incomplete"] = bool(
+        result["montant_non_date"] or result["montant_date_invalide"])
+    return result
+
+
+_FREQUENCES = {"hebdomadaire": ("weeks", 1), "mensuelle": ("months", 1),
+               "trimestrielle": ("months", 3), "annuelle": ("months", 12)}
+
+
+def recurring_occurrences(flows, today=None, weeks=13):
+    """Occurrences futures de flux récurrents explicites, chacune une fois.
+
+    Chaque flux : libelle, montant signé, frequence, date_debut, date_fin
+    éventuelle, actif, occurrences_comptabilisees (dates déjà importées,
+    jamais regénérées). Inactif = aucune occurrence. Flux invalide =
+    anomalie tracée, jamais deviné. Horizon [aujourd'hui, +weeks).
+    """
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    horizon_end = today + pd.Timedelta(weeks=weeks)
+    rows, anomalies = [], []
+    if flows is None:
+        return pd.DataFrame(columns=["date", "amount", "libelle"])
+    records = flows.to_dict("records") if isinstance(flows, pd.DataFrame) else list(flows)
+    for flow in records:
+        label = str(flow.get("libelle", flow.get("counterparty", "Flux récurrent")))
+        if flow.get("actif", True) is False:
+            continue
+        freq = normalize(flow.get("frequence", "mensuelle"))
+        start = parse_date(flow.get("date_debut"))
+        end_raw = flow.get("date_fin")
+        end = parse_date(end_raw) if end_raw not in (None, "") else pd.NaT
+        try:
+            amount = _finite_number(flow.get("montant", flow.get("amount")), "montant récurrent")
+        except ValueError:
+            amount = None
+        if freq not in _FREQUENCES or pd.isna(start) or amount in (None, 0.0) \
+                or (pd.notna(end) and end < start):
+            anomalies.append({"reference": label, "montant": amount or 0.0,
+                              "date": str(flow.get("date_debut", "")),
+                              "motif": "flux récurrent invalide (fréquence, dates ou montant)",
+                              "statut": "à confirmer"})
+            continue
+        accounted = {pd.Timestamp(parse_date(d)).normalize()
+                     for d in (flow.get("occurrences_comptabilisees") or [])
+                     if pd.notna(parse_date(d))}
+        unit, step = _FREQUENCES[freq]
+        current, guard = pd.Timestamp(start).normalize(), 0
+        while current < horizon_end and guard < 600:
+            guard += 1
+            if current >= today and (pd.isna(end) or current <= end) \
+                    and current not in accounted:
+                rows.append({"date": current, "amount": round(amount, 2),
+                             "libelle": label,
+                             "counterparty": str(flow.get("counterparty", "")),
+                             "category": str(flow.get("category", ""))})
+            if unit == "weeks":
+                current = current + pd.Timedelta(weeks=step)
+            else:
+                # Ancrage sur le jour de départ, borné au dernier jour du mois.
+                target = current + pd.offsets.MonthBegin(step)
+                last_day = (target + pd.offsets.MonthEnd(0)).day
+                current = target.replace(day=min(pd.Timestamp(start).day, last_day))
+            if pd.notna(end) and current > end and current >= horizon_end:
+                break
+    out = pd.DataFrame(rows, columns=["date", "amount", "libelle", "counterparty", "category"])
+    if len(out):
+        out = out.sort_values("date", kind="stable").reset_index(drop=True)
+    out.attrs["anomalies"] = anomalies
+    return out
+
+
+def forecast_quality_report(df, invoices=None, supplier_payments=None,
+                            recurring_flows=None, today=None, weeks=13):
+    """Anomalies de prévision consultables, montants non datés séparés."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    tx = classify_flow_dates(df, today=today)
+    anomalies = list(tx["anomalies"])
+    undated_in = undated_out = 0.0
+    if invoices is not None and len(invoices) and "due_date" in invoices.columns:
+        pending = _expected_invoices(invoices)
+        if pending is not None:
+            bad = pending[pd.to_datetime(pending["due_date"], errors="coerce").isna()]
+            for _, row in bad.iterrows():
+                undated_in += float(row["amount"])
+                anomalies.append({"reference": str(row.get("invoice") or row.get("client", "")),
+                                  "montant": round(float(row["amount"]), 2), "date": "",
+                                  "motif": "facture client sans échéance",
+                                  "statut": "non daté"})
+    if supplier_payments is not None and len(supplier_payments):
+        dates = pd.to_datetime(supplier_payments["date"], errors="coerce")
+        amounts = pd.to_numeric(supplier_payments["amount"], errors="coerce")
+        for (_, row), date, amount in zip(supplier_payments.iterrows(), dates, amounts):
+            if pd.isna(date) and pd.notna(amount) and amount > 0:
+                undated_out += float(amount)
+                anomalies.append({"reference": "Échéance fournisseur",
+                                  "montant": round(float(amount), 2), "date": "",
+                                  "motif": "facture fournisseur sans échéance",
+                                  "statut": "non daté"})
+            elif pd.isna(amount) or not math.isfinite(float(amount)) or amount <= 0:
+                anomalies.append({"reference": "Échéance fournisseur",
+                                  "montant": 0.0 if pd.isna(amount) else round(float(amount), 2),
+                                  "date": "" if pd.isna(date) else str(date.date()),
+                                  "motif": "montant fournisseur invalide ou négatif",
+                                  "statut": "à confirmer"})
+        undated_out += float(supplier_payments.attrs.get("montant_non_date", 0.0) or 0.0)
+    occ = recurring_occurrences(recurring_flows, today=today, weeks=weeks)
+    anomalies.extend(occ.attrs.get("anomalies", []))
+    incomplete = bool(tx["prevision_incomplete"] or undated_in or undated_out)
+    return {"transactions": tx, "anomalies": anomalies,
+            "encaissements_non_dates": round(undated_in, 2),
+            "decaissements_non_dates": round(undated_out, 2),
+            "occurrences_recurrentes": int(len(occ)),
+            "prevision_incomplete": incomplete,
+            "alerte": ("Prévision incomplète : des montants sans date sont "
+                       "signalés séparément et n'entrent dans aucun jour précis."
+                       if incomplete else None)}
+
+
+
 def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, weeks: int = 13,
                     today=None, client_delay_days: int = 0, revenue_change_pct: float = 0.0,
                     opening_balance: float = 0.0,
@@ -1103,63 +1313,125 @@ def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, week
                     inflow_factor: float = 1.0, outflow_factor: float = 1.0,
                     supplier_payments: pd.DataFrame | None = None,
                     transfers: pd.DataFrame | None = None,
-                    transfer_decisions: dict | None = None) -> pd.DataFrame:
-    """Prévision glissante. Le solde initial est explicite (solde d'ouverture
-    avant la première opération importée). Les charges classées en salaires
-    sont exclues de la moyenne historique si la paie est ajoutée séparément.
+                    transfer_decisions: dict | None = None,
+                    recurring_flows=None) -> pd.DataFrame:
+    """Prévision glissante sur horizon [aujourd'hui, aujourd'hui + weeks).
+
+    Solde actuel = solde d'ouverture explicite + opérations datées jusqu'à
+    aujourd'hui. Opérations futures = échéances individuelles dans leur
+    semaine, jamais dans le solde actuel. Non datées/invalides = exclues
+    de tout jour précis, tracées dans attrs["qualite"]. Récurrents
+    explicites comptés occurrence par occurrence, historique correspondant
+    exclu de la moyenne pour éviter le double comptage. Sources jamais
+    modifiées.
     """
-    if weeks <= 0:
-        raise ValueError("weeks doit être strictement positif")
-    if revenue_change_pct < -100:
-        raise ValueError("revenue_change_pct ne peut pas être inférieur à -100 %")
+    if isinstance(weeks, bool) or int(weeks) != weeks or weeks <= 0:
+        raise ValueError("weeks doit être un entier strictement positif")
+    opening_balance = _finite_number(opening_balance, "solde d'ouverture")
+    revenue_change_pct = _finite_number(revenue_change_pct, "revenue_change_pct")
+    inflow_factor = _finite_number(inflow_factor, "inflow_factor")
+    outflow_factor = _finite_number(outflow_factor, "outflow_factor")
+    if revenue_change_pct < -100 or inflow_factor < 0 or outflow_factor < 0:
+        raise ValueError("facteurs de scénario négatifs interdits")
+    if isinstance(client_delay_days, bool) or client_delay_days < 0:
+        raise ValueError("client_delay_days ne peut pas être négatif")
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
-    # Transferts internes validés manuellement : exclus des flux consolidés
-    # (les deux jambes, solde inchangé), jamais sans validation explicite.
+    df = df.copy() if df is not None else pd.DataFrame(
+        columns=["date", "amount", "counterparty", "category"])
     if transfers is not None and len(transfers):
         df = consolidated_transactions(df, transfers, transfer_decisions)
-    recent = df[(df["date"] > today - pd.Timedelta(weeks=12)) & (df["date"] <= today)].copy()
-    if exclude_payroll_from_history and "category" in recent.columns:
-        recent = recent[recent["category"].map(normalize) != normalize("Salaires et charges sociales")]
-    first_date = df["date"].min() if len(df) else today
+    quality = forecast_quality_report(df, invoices, supplier_payments,
+                                      recurring_flows, today=today, weeks=weeks)
+    dates = pd.to_datetime(df["date"], errors="coerce") if len(df) else pd.Series(dtype="datetime64[ns]")
+    amounts = pd.to_numeric(df["amount"], errors="coerce") if len(df) else pd.Series(dtype=float)
+    valid = dates.notna() & amounts.notna() & amounts.map(math.isfinite)
+    past = df[valid & (dates <= today)].copy()
+    future = df[valid & (dates > today)].copy()
+    future_dates = dates[valid & (dates > today)]
+    recent = past[(pd.to_datetime(past["date"]) > today - pd.Timedelta(weeks=12))].copy() \
+        if len(past) else past
+    if exclude_payroll_from_history and "category" in recent.columns and len(recent):
+        recent = recent[recent["category"].map(normalize)
+                        != normalize("Salaires et charges sociales")]
+    occurrences = recurring_occurrences(recurring_flows, today=today, weeks=weeks)
+    if len(recent) and len(occurrences):
+        # Historique du même flux explicite exclu de la moyenne : seule
+        # l'occurrence future compte, une fois, à sa date.
+        for _, occ in occurrences.drop_duplicates(["counterparty", "category"]).iterrows():
+            mask = pd.Series(False, index=recent.index)
+            if occ["counterparty"] and "counterparty" in recent.columns:
+                mask |= recent["counterparty"].map(normalize) == normalize(occ["counterparty"])
+            if occ["category"] and "category" in recent.columns:
+                mask |= recent["category"].map(normalize) == normalize(occ["category"])
+            recent = recent[~mask]
+    first_date = pd.to_datetime(past["date"]).min() if len(past) else today
     observed_days = max(1, (today - first_date).days)
     weeks_observed = max(1, min(12, (observed_days + 6) // 7))
-    avg_in = float(recent.loc[recent["amount"] > 0, "amount"].sum()) / weeks_observed
-    avg_out = float(recent.loc[recent["amount"] < 0, "amount"].sum()) / weeks_observed
+    avg_in = float(recent.loc[recent["amount"] > 0, "amount"].sum()) / weeks_observed if len(recent) else 0.0
+    avg_out = float(recent.loc[recent["amount"] < 0, "amount"].sum()) / weeks_observed if len(recent) else 0.0
     avg_in *= 1 + revenue_change_pct / 100
-    balance = float(opening_balance) + float(df["amount"].sum())
+    balance = opening_balance + float(past["amount"].sum()) if len(past) else opening_balance
+    pending = _expected_invoices(invoices)
+    if pending is not None:
+        pending = pending[pd.to_datetime(pending["due_date"], errors="coerce").notna()].copy()
+        pending["due_date"] = pd.to_datetime(pending["due_date"])
+        pending = pending if len(pending) else None
+    supplier = None
+    if supplier_payments is not None and len(supplier_payments):
+        s_dates = pd.to_datetime(supplier_payments["date"], errors="coerce")
+        s_amounts = pd.to_numeric(supplier_payments["amount"], errors="coerce")
+        ok = s_dates.notna() & s_amounts.notna() & (s_amounts > 0)
+        supplier = pd.DataFrame({"date": s_dates[ok].clip(lower=today),
+                                 "amount": s_amounts[ok].astype(float)})
     rows = []
     for w in range(1, weeks + 1):
         start = today + pd.Timedelta(weeks=w - 1)
         end = today + pd.Timedelta(weeks=w)
         expected = 0.0
-        pending = _expected_invoices(invoices)
         if pending is not None:
-            # Échéance effective bornée à aujourd'hui : une facture en
-            # retard est attendue en semaine 1, jamais omise.
             due = (pending["due_date"] + pd.Timedelta(days=client_delay_days)).clip(lower=today)
             expected = float(pending.loc[(due >= start) & (due < end), "amount"].sum())
-        # Anti double comptage : les factures attendues remplacent la
-        # moyenne d'encaissements quand elles la dépassent, au lieu de s'y ajouter.
-        inflow = max(avg_in, expected) * inflow_factor
-        supplier_due_week = 0.0
-        if supplier_payments is not None and len(supplier_payments):
-            s_due = pd.to_datetime(supplier_payments["date"]).clip(lower=today)
-            supplier_due_week = float(supplier_payments.loc[
-                (s_due >= start) & (s_due < end), "amount"].sum())
-        # Même logique côté décaissements : l'échéance fournisseur connue
-        # remplace l'estimation récurrente quand elle la dépasse, comptée
-        # une seule fois, jamais ajoutée à la moyenne historique.
-        outflow = min(avg_out * outflow_factor, -supplier_due_week)
+        future_in = float(future.loc[(future_dates >= start) & (future_dates < end)
+                                     & (future["amount"] > 0), "amount"].sum()) if len(future) else 0.0
+        future_out = float(future.loc[(future_dates >= start) & (future_dates < end)
+                                      & (future["amount"] < 0), "amount"].sum()) if len(future) else 0.0
+        occ_in = float(occurrences.loc[(occurrences["date"] >= start)
+                                       & (occurrences["date"] < end)
+                                       & (occurrences["amount"] > 0), "amount"].sum()) if len(occurrences) else 0.0
+        occ_out = float(occurrences.loc[(occurrences["date"] >= start)
+                                        & (occurrences["date"] < end)
+                                        & (occurrences["amount"] < 0), "amount"].sum()) if len(occurrences) else 0.0
+        # Échéances connues et occurrences remplacent la moyenne quand
+        # elles la dépassent, jamais ajoutées à elle : aucun double comptage.
+        inflow = max(avg_in, expected + future_in + occ_in) * inflow_factor \
+            if (expected + future_in + occ_in) else avg_in * inflow_factor
+        # Cas de référence sans historique : l'échéance datée compte seule.
+        if avg_in == 0:
+            inflow = (expected + future_in + occ_in) * inflow_factor
+        supplier_due_week = float(supplier.loc[(supplier["date"] >= start)
+                                               & (supplier["date"] < end), "amount"].sum()) \
+            if supplier is not None and len(supplier) else 0.0
+        known_out = -supplier_due_week + future_out + occ_out
+        outflow = min(avg_out * outflow_factor, known_out) if known_out else avg_out * outflow_factor
+        if avg_out == 0:
+            outflow = known_out * outflow_factor
         net = inflow + outflow
         balance += net
         rows.append({"semaine": w, "debut": start, "encaissements_moyens": round(avg_in, 2),
                      "decaissements_moyens": round(avg_out * outflow_factor, 2),
-                     "factures_a_echoir": round(expected, 2), "encaissement_retenu": round(inflow, 2),
+                     "factures_a_echoir": round(expected, 2),
+                     "echeances_individuelles": round(future_in + future_out, 2),
+                     "flux_recurrents": round(occ_in + occ_out, 2),
+                     "encaissement_retenu": round(inflow, 2),
                      "factures_fournisseurs_a_echoir": round(supplier_due_week, 2),
                      "decaissement_retenu": round(outflow, 2),
                      "flux_net": round(net, 2), "solde_projete": round(balance, 2)})
-    return pd.DataFrame(rows)
-
+    out = pd.DataFrame(rows)
+    out.attrs["qualite"] = quality
+    out.attrs["solde_actuel"] = round(opening_balance
+                                      + (float(past["amount"].sum()) if len(past) else 0.0), 2)
+    out.attrs["solde_ouverture"] = round(opening_balance, 2)
+    return out
 
 def health_indicators(df: pd.DataFrame, invoices: pd.DataFrame | None = None, today=None,
                       opening_balance: float = 0.0) -> dict:
@@ -1169,7 +1441,10 @@ def health_indicators(df: pd.DataFrame, invoices: pd.DataFrame | None = None, to
     recent = monthly.tail(3)
     avg_out = float(recent["decaissements"].mean()) if len(recent) else 0.0
     avg_net = float(recent["net"].mean()) if len(recent) else 0.0
-    balance = float(opening_balance) + float(df["amount"].sum())
+    opening_balance = _finite_number(opening_balance, "solde d'ouverture")
+    _dates = pd.to_datetime(df["date"], errors="coerce") if len(df) else pd.Series(dtype="datetime64[ns]")
+    _past = df[_dates <= today] if len(df) else df
+    balance = opening_balance + float(_past["amount"].sum())
     runway = round(balance / abs(avg_out), 1) if avg_out < 0 and balance > 0 else None
     dso = None
     if invoices is not None and len(invoices):
@@ -1182,7 +1457,8 @@ def health_indicators(df: pd.DataFrame, invoices: pd.DataFrame | None = None, to
             "retard_moyen_jours": dso,
             "derniere_operation": fresh["derniere_operation"],
             "donnees_obsoletes": fresh["obsolete"],
-            "anciennete_donnees_jours": fresh["jours"]}
+            "anciennete_donnees_jours": fresh["jours"],
+            "qualite_flux": classify_flow_dates(df, today=today)}
 
 def period_delta(df: pd.DataFrame, start, end) -> dict:
     """Compare deux périodes de même durée, bornes inclusives."""
@@ -1340,7 +1616,8 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
                                  outflow_factor: float = 1.0,
                                  supplier_payments: pd.DataFrame | None = None,
                                  transfers: pd.DataFrame | None = None,
-                                 transfer_decisions: dict | None = None) -> pd.DataFrame:
+                                 transfer_decisions: dict | None = None,
+                                 recurring_flows=None) -> pd.DataFrame:
     """Prévision 13 semaines incluant la paie comme décaissement programmé.
 
     Le coût employeur estimé est réparti sur les semaines contenant le
@@ -1348,7 +1625,7 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
     « Salaires et charges sociales » sont exclus de la moyenne historique
     par weekly_forecast afin d'éviter le double comptage avec cette estimation.
     """
-    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance, exclude_payroll_from_history=employees is not None and len(employees) > 0, inflow_factor=inflow_factor, outflow_factor=outflow_factor, supplier_payments=supplier_payments, transfers=transfers, transfer_decisions=transfer_decisions)
+    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance, exclude_payroll_from_history=employees is not None and len(employees) > 0, inflow_factor=inflow_factor, outflow_factor=outflow_factor, supplier_payments=supplier_payments, transfers=transfers, transfer_decisions=transfer_decisions, recurring_flows=recurring_flows)
     if employees is None or not len(employees):
         base["paie_programmee"] = 0.0
         return base
@@ -1361,8 +1638,7 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
         payroll.append(-monthly_cost if paydays else 0.0)
     base["paie_programmee"] = payroll
     base["flux_net"] = (base["flux_net"] + base["paie_programmee"]).round(2)
-    _df_bal = consolidated_transactions(df, transfers, transfer_decisions) if transfers is not None and len(transfers) else df
-    start_balance = float(opening_balance) + float(_df_bal["amount"].sum())
+    start_balance = float(base.attrs.get("solde_actuel", opening_balance))
     base["solde_projete"] = (start_balance + base["flux_net"].cumsum()).round(2)
     return base
 
@@ -1735,7 +2011,10 @@ def data_freshness(df: pd.DataFrame, today=None, stale_after_days: int = 14) -> 
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
     if df is None or not len(df):
         return {"derniere_operation": None, "jours": None, "obsolete": True}
-    last = pd.Timestamp(df["date"].max()).normalize()
+    _max = pd.to_datetime(df["date"], errors="coerce").max()
+    if pd.isna(_max):
+        return {"derniere_operation": None, "jours": None, "obsolete": True}
+    last = pd.Timestamp(_max).normalize()
     days = int((today - last).days)
     return {"derniere_operation": last, "jours": days, "obsolete": days > stale_after_days}
 
@@ -1904,7 +2183,8 @@ def forecast_scenarios(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
                        today=None, opening_balance: float = 0.0,
                        supplier_payments: pd.DataFrame | None = None,
                        transfers: pd.DataFrame | None = None,
-                       transfer_decisions: dict | None = None) -> dict:
+                       transfer_decisions: dict | None = None,
+                       recurring_flows=None) -> dict:
     """Trois scénarios ordonnés prudent <= réaliste <= optimiste, hypothèses incluses.
 
     Estimations uniquement : aucun solde projeté n'est un solde bancaire garanti.
@@ -1919,14 +2199,19 @@ def forecast_scenarios(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
             inflow_factor=params["inflow_factor"],
             outflow_factor=params["outflow_factor"],
             supplier_payments=supplier_payments, transfers=transfers,
-            transfer_decisions=transfer_decisions)
+            transfer_decisions=transfer_decisions, recurring_flows=recurring_flows)
         out[name] = {"prevision": frame, "hypotheses": params["hypotheses"],
                      "solde_final_estime": float(frame["solde_projete"].iloc[-1]) if len(frame) else None}
     out["fraicheur"] = fresh
-    out["avertissement"] = (
-        f"Données bancaires anciennes : dernière opération il y a {fresh['jours']} jours, "
-        "prévisions à interpréter avec prudence." if fresh["obsolete"] and fresh["jours"] is not None
-        else None)
+    out["qualite"] = forecast_quality_report(df, invoices, supplier_payments,
+                                             recurring_flows, today=today, weeks=weeks)
+    warnings = []
+    if fresh["obsolete"] and fresh["jours"] is not None:
+        warnings.append(f"Données bancaires anciennes : dernière opération il y a {fresh['jours']} jours, "
+                        "prévisions à interpréter avec prudence.")
+    if out["qualite"]["alerte"]:
+        warnings.append(out["qualite"]["alerte"])
+    out["avertissement"] = " ".join(warnings) or None
     out["mention"] = "Projections estimées à partir des données importées, pas des soldes bancaires garantis."
     return out
 
@@ -1961,7 +2246,9 @@ def forecast_breakdown(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
         flagged = anomalies(recent)
         exceptional = float(flagged.loc[flagged["amount"] < 0, "amount"].sum()) if len(flagged) else 0.0
     return {
-        "solde_actuel_estime": round(float(opening_balance) + float(df["amount"].sum()), 2),
+        "solde_actuel_estime": round(_finite_number(opening_balance, "solde d'ouverture")
+            + float(df.loc[pd.to_datetime(df["date"], errors="coerce") <= today, "amount"].sum())
+            if len(df) else _finite_number(opening_balance, "solde d'ouverture"), 2),
         "solde_ouverture": round(float(opening_balance), 2),
         "encaissements_historiques_12_semaines": round(hist_in, 2),
         "encaissements_recurrents_hebdomadaires": round(hist_in / 12, 2),
@@ -1979,6 +2266,7 @@ def forecast_breakdown(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
         "depenses_exceptionnelles_12_semaines": round(exceptional, 2),
         "transferts_internes_valides_exclus": _validated_transfers_summary(transfers, transfer_decisions),
         "fraicheur": data_freshness(df, today=today),
+        "qualite": forecast_quality_report(df, invoices, None, None, today=today),
         "mention": "Estimations, pas des soldes bancaires garantis.",
     }
 
