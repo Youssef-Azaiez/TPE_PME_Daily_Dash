@@ -70,13 +70,23 @@ Signaler les vulnérabilités au mainteneur sans publier de données sensibles n
 
 ## Durcissement lot G (branche de stabilisation)
 
-- Permissions granulaires par rôle : import, sauvegarde, restauration,
-  validations et export réservés à admin et user ; salariés et historique
-  réservés à admin ; viewer en consultation seule.
+- Permissions granulaires par rôle : import et validations pour admin et
+  user ; export (transactions, clients, fournisseurs, coûts), sauvegarde,
+  restauration, paramètres, salariés et historique réservés à admin ;
+  viewer en consultation seule, sans prévision ni données salariales dans
+  le tableau de bord dirigeant. Chaque export, import et téléchargement
+  vérifie la permission au moment de l'exécution (`require()`), et le
+  bouton de téléchargement intégré aux tableaux est masqué hors admin.
 - Purge complète de la session à la déconnexion et à l'expiration
   (30 minutes) : seule la clé du compteur anti-force-brute survit.
 - Uploads validés sur taille, extension et signature de contenu
-  (XLSX = archive ZIP, CSV = texte sans octet nul, sauvegarde = JSON).
+  (XLSX = archive ZIP, CSV = texte sans octet nul, sauvegarde = JSON),
+  archive XLSX contrôlée (macros et liens externes refusés, taille
+  décompressée bornée), dimensions de tableau bornées, et formules
+  neutralisées dans tous les exports CSV/XLSX (injection de formule).
+- Session revalidée à chaque passage contre les comptes configurés
+  (compte supprimé ou rôle modifié = session invalidée), expiration
+  d'inactivité 30 minutes et absolue 8 heures.
 - Messages d'erreur sans détail technique ni secret ; les données
   dynamiques injectées en HTML sont échappées.
 - `.venv/` et `venv/`, secrets, sauvegardes locales et fichiers de
@@ -85,5 +95,5 @@ Signaler les vulnérabilités au mainteneur sans publier de données sensibles n
   vérification d'identité ni de l'existence d'un compte.
 - Charges patronales et coût employeur : estimations indicatives, pas
   des calculs de paie officiels.
-- CI : workflow préparé dans le dépôt mais pas encore actif sur GitHub
-  (voir README) ; les contrôles sont exécutés localement.
+- CI : workflow GitHub Actions actif sur `main` et les pull requests
+  (compilation, Ruff, Bandit, pytest).
