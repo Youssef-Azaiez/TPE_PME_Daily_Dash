@@ -69,7 +69,10 @@ def test_invoices_overdue_and_forecast_schedule():
     assert summary["overdue_amount"] == 8000
     df = preprocess(sample())
     fc = forecast_with_schedule(df, inv, today="2026-12-12")
-    assert fc.loc[fc["horizon_jours"] == 30, "encaissements_attendus"].iloc[0] == 7000
+    # Lot C 1.0 : les factures en retard (5 000 + 3 000) sont attendues dès
+    # maintenant, plus celle à échoir sous 30 jours (7 000) : total 15 000.
+    # L'ancien attendu (7 000) omettait les retards, défaut corrigé.
+    assert fc.loc[fc["horizon_jours"] == 30, "encaissements_attendus"].iloc[0] == 15000
 
 
 def test_merge_accounts():
@@ -136,7 +139,7 @@ def test_health_and_delta():
 
 def test_auth_roles():
     from auth import authenticate, can, load_users
-    users = load_users()
+    users = load_users(environment="demo")  # démo explicite, jamais par défaut (lot F)
     assert authenticate(users, "admin", "admin-demo") == "admin"
     assert authenticate(users, "admin", "mauvais") is None
     assert can("admin", "salaries") and not can("user", "salaries")

@@ -15,9 +15,18 @@ Prototype personnel pour tests sur données fictives. Ce dépôt n'est ni un Saa
 ## Authentification actuelle
 
 - PBKDF2-HMAC-SHA256 à 600 000 itérations pour les nouveaux hashes ; compatibilité avec les anciens hashes à 200 000.
-- Comptes fictifs disponibles uniquement hors production.
-- En `APP_ENV=production`, l'application échoue si aucun compte n'est fourni via les secrets.
-- Rôles simples : admin, user, viewer.
+- Comptes fictifs jamais actifs par défaut : activation explicite
+  `APP_ENV=demo` ou `ALLOW_DEMO_USERS=true`, données fictives uniquement,
+  avertissement affiché à la connexion.
+- Sans comptes en secrets ni activation démo, le démarrage échoue
+  (fail-closed), y compris en `APP_ENV=production`.
+- Matrice de rôles : admin gestion complète (import/export, paramétrage,
+  utilisateurs, sauvegarde/restauration, salariés, historique) ; user
+  modules autorisés et gestion opérationnelle (import, validations,
+  décisions), sans sauvegarde, restauration, export ni paramètres
+  sensibles ; viewer consultation uniquement, aucune modification.
+- Chaque opération sensible est contrôlée côté logique métier par une
+  garde `require()` testée, pas seulement masquée dans l'interface.
 - Le verrouillage et le journal sont conservés dans la session Streamlit : ils peuvent disparaître au redémarrage ou être contournés par une nouvelle session.
 - Pas de MFA ni de fournisseur d'identité.
 
@@ -41,3 +50,40 @@ Les indicateurs et prévisions sont des aides à la décision, pas des soldes ce
 ## Signalement
 
 Signaler les vulnérabilités au mainteneur sans publier de données sensibles ni d'exploit opérationnel dans une issue publique.
+
+## Limites des contrôles
+
+- Paie : contrôles de cohérence indicatifs (SMIC, ratio net/brut), pas un
+  calcul de paie réglementaire.
+- IBAN/NIR : vérification des clés de contrôle uniquement, pas de
+  l'existence du compte ni de l'identité.
+- Indicateurs financiers : dépendent de la qualité des imports ; les
+  prévisions sont des estimations avec hypothèses affichées, pas des
+  soldes bancaires.
+- Sauvegardes locales JSON : contiennent les données importées, à stocker
+  comme des documents sensibles ; elles sont exclues de Git. Le
+  chiffrement par mot de passe (PBKDF2-HMAC-SHA256 600 000 itérations,
+  sel aléatoire, Fernet AES-128-CBC + HMAC via `cryptography`) est
+  recommandé dès que la sauvegarde contient des données salariales ou
+  bancaires réelles. Le mot de passe n'est ni stocké ni journalisé ;
+  sa perte rend la sauvegarde chiffrée irrécupérable.
+
+## Durcissement lot G (branche de stabilisation)
+
+- Permissions granulaires par rôle : import, sauvegarde, restauration,
+  validations et export réservés à admin et user ; salariés et historique
+  réservés à admin ; viewer en consultation seule.
+- Purge complète de la session à la déconnexion et à l'expiration
+  (30 minutes) : seule la clé du compteur anti-force-brute survit.
+- Uploads validés sur taille, extension et signature de contenu
+  (XLSX = archive ZIP, CSV = texte sans octet nul, sauvegarde = JSON).
+- Messages d'erreur sans détail technique ni secret ; les données
+  dynamiques injectées en HTML sont échappées.
+- `.venv/` et `venv/`, secrets, sauvegardes locales et fichiers de
+  données sont exclus de Git par `.gitignore`.
+- Contrôles IBAN/NIR : format et clés de contrôle uniquement, jamais une
+  vérification d'identité ni de l'existence d'un compte.
+- Charges patronales et coût employeur : estimations indicatives, pas
+  des calculs de paie officiels.
+- CI : workflow préparé dans le dépôt mais pas encore actif sur GitHub
+  (voir README) ; les contrôles sont exécutés localement.

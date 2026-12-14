@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   pull_request:
 
 jobs:
@@ -16,6 +16,12 @@ jobs:
       - name: Installer les dépendances
         run: |
           pip install -r requirements.txt
-          pip install pytest
-      - name: Lancer les tests unitaires
+          pip install -r requirements-dev.txt
+      - name: Compilation Python
+        run: python -m compileall -q app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py demo_pilotage.py formatting.py security.py
+      - name: Ruff
+        run: ruff check .
+      - name: Bandit
+        run: bandit -q -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py formatting.py security.py -ll
+      - name: Tests unitaires et d'intégration
         run: pytest tests/ -q

@@ -4,6 +4,7 @@ Aucune donnée d'entreprise réelle : la catégorisation repose sur des
 règles par mots-clés génériques, modifiables dans rules.json.
 """
 import json
+import math
 import re
 import unicodedata
 from pathlib import Path
@@ -83,10 +84,12 @@ def _find_column(df: pd.DataFrame, aliases: list[str]) -> str | None:
 
 def parse_amount(value):
     """Convertit les montants FR/EN en nombre sans confondre séparateurs."""
+    if value is None or isinstance(value, bool):
+        return float("nan")
     if pd.isna(value):
         return float("nan")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(value) else float("nan")
     raw = str(value).strip().replace("\u202f", "").replace("\u00a0", "").replace(" ", "")
     if not raw:
         return float("nan")
@@ -118,11 +121,15 @@ def parse_amount(value):
             tail = raw.rsplit(".", 1)[-1]
             # Même règle pour le format anglophone (ex. 1.234 -> 1234).
             raw = raw.replace(".", "" if len(tail) == 3 else ".")
+    if raw.strip("-+").lower() in ("inf", "infinity", "nan", "none", "nat"):
+        return float("nan")
     try:
         amount = float(raw)
-        return -amount if negative else amount
     except ValueError:
         return float("nan")
+    if not math.isfinite(amount):
+        return float("nan")
+    return -amount if negative else amount
 
 
 def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
@@ -144,6 +151,7 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
     invalid_counterparty = df["counterparty"].eq("")
     invalid = invalid_amount | invalid_date | invalid_counterparty
     rejected = df.loc[invalid, ["counterparty"]].assign(
+        ligne_source=[int(i) + 2 for i in df.index[invalid]],
         montant_brut=raw_amount[invalid],
         date_brute=raw_date[invalid],
         motif=[
@@ -157,6 +165,11 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
     )
     df = df.loc[~invalid].copy()
     df["category"] = [categorize(cp, amt, rules) for cp, amt in zip(df["counterparty"], df["amount"])]
+    # Jeu vide ou tout rejeté : conserver des types exploitables en aval
+    # (prévisions, indicateurs) au lieu de colonnes float64 vides.
+    df["date"] = pd.to_datetime(df["date"])
+    df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
+    df["category"] = df["category"].astype(str) if len(df) else pd.Series(dtype=str, index=df.index)
     out = df.sort_values("date").reset_index(drop=True)
     out.attrs["rejected_rows"] = rejected.reset_index(drop=True).to_dict("records")
     return out
@@ -246,6 +259,8 @@ INVOICE_ALIASES = {
     "due_date": ["date d'echeance", "echeance", "date echeance", "due date"],
     "invoice": ["numero", "numero de facture", "facture", "reference"],
     "status": ["statut", "etat", "status"],
+    "issue_date": ["date d'emission", "date emission", "date de facture",
+                   "date facture", "date d'edition", "issue date"],
 }
 
 
@@ -274,6 +289,8 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
         if col in df.columns:
             df[col] = df[col].map(parse_amount)
     df["due_date"] = _date_series(df["due_date"])
+    if "issue_date" in df.columns:
+        df["issue_date"] = _date_series(df["issue_date"])
     if "status" not in df.columns:
         df["status"] = "à payer"
     if "invoice" not in df.columns:
@@ -283,8 +300,13 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
     status = df["status"].map(normalize)
     paid_statuses = {"payee", "paye", "reglee", "regle", "encaissee", "encaisse", "soldee", "solde", "paid", "settled", "closed", "annulee", "annule", "cancelled", "canceled", "void"}
     df = df[~status.isin(paid_statuses)].copy()
+    # Montant initial et part déjà déclarée réglée : conservés pour distinguer
+    # initial / réglé / restant ; "amount" reste le restant dû (compatibilité).
+    df["montant_initial"] = df["amount"].round(2)
+    df["montant_declare_regle"] = 0.0
     if "paid_amount" in df.columns:
         df["paid_amount"] = df["paid_amount"].fillna(0).clip(lower=0)
+        df["montant_declare_regle"] = df["paid_amount"].clip(upper=df["montant_initial"]).round(2)
         df["amount"] = (df["amount"] - df["paid_amount"]).clip(lower=0).round(2)
         df = df[df["amount"] > 0].copy()
     return df.drop(columns=["paid_amount"], errors="ignore").reset_index(drop=True)
@@ -306,23 +328,49 @@ def overdue_summary(invoices: pd.DataFrame, today=None) -> dict:
 
 
 
+
+def _expected_invoices(invoices):
+    """Factures encore attendues pour la prévision.
+
+    Exclut les factures soldées (déjà encaissées, jamais recomptées) et en
+    litige (encaissement incertain). Utilise le solde restant après
+    paiements partiels/déclarés quand il est connu, sinon le montant.
+    """
+    if invoices is None or not len(invoices):
+        return None
+    inv = invoices.copy()
+    if "statut_rapprochement" in inv.columns:
+        inv = inv[~inv["statut_rapprochement"].isin(["soldee", "litige"])]
+    if "solde_restant" in inv.columns:
+        inv["amount"] = inv["solde_restant"].fillna(inv["amount"]).clip(lower=0)
+    inv = inv[inv["amount"] > 0]
+    return inv if len(inv) else None
+
+
 def forecast_with_schedule(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
                            horizons=(30, 60, 90), today=None,
                            opening_balance: float = 0.0) -> pd.DataFrame:
     """Prévision indicative depuis le solde d'ouverture + les mouvements importés."""
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
-    avg_net = float(monthly_cashflow(df)["net"].tail(3).mean()) if len(df) else 0.0
+    monthly = monthly_cashflow(df).tail(3) if len(df) else None
+    avg_in = float(monthly["encaissements"].mean()) if monthly is not None and len(monthly) else 0.0
+    avg_out = float(monthly["decaissements"].mean()) if monthly is not None and len(monthly) else 0.0
+    avg_net = avg_in + avg_out
     current = float(opening_balance) + float(df["amount"].sum())
     rows = []
     for h in horizons:
         expected = 0.0
-        if invoices is not None and len(invoices):
-            window = invoices[(invoices["due_date"] > today) &
-                              (invoices["due_date"] <= today + pd.Timedelta(days=h))]
+        pending = _expected_invoices(invoices)
+        if pending is not None:
+            # Les factures déjà en retard sont attendues dès maintenant,
+            # jamais omises : échéance effective bornée à aujourd'hui.
+            window = pending[pending["due_date"] <= today + pd.Timedelta(days=h)]
             expected = float(window["amount"].sum())
+        # Anti double comptage : créances attendues vs moyenne historique, on retient le max.
+        inflow = max(avg_in * h / 30, expected)
         rows.append({"horizon_jours": h, "flux_net_mensuel_moyen": round(avg_net, 2),
                      "encaissements_attendus": round(expected, 2),
-                     "solde_projete": round(current + avg_net * h / 30 + expected, 2)})
+                     "solde_projete": round(current + avg_out * h / 30 + inflow, 2)})
     return pd.DataFrame(rows)
 
 def merge_accounts(frames: dict[str, pd.DataFrame], rules: dict | None = None) -> pd.DataFrame:
@@ -341,36 +389,285 @@ def merge_accounts(frames: dict[str, pd.DataFrame], rules: dict | None = None) -
     return out
 
 
-def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
-                   tolerance: float = 0.01) -> pd.DataFrame:
-    """Rapproche les factures des encaissements bancaires.
+STATUTS_RAPPROCHEMENT = {
+    "non_rapprochee": "Non rapprochée",
+    "partielle": "Partiellement payée",
+    "soldee": "Soldée",
+    "a_valider": "À vérifier",
+    "litige": "Litige",
+}
 
-    Une facture est rapprochée si un encaissement du même montant (à la
-    tolérance près) provient d'une contrepartie dont le nom recoupe celui
-    du client. Chaque encaissement ne sert qu'une fois.
+
+def invoice_key(row) -> str:
+    """Identifiant stable d'une facture pour les décisions manuelles."""
+    ref = str(row.get("invoice", "") or "").strip()
+    if ref:
+        return f"ref:{normalize(ref).replace(' ', '')}"
+    due = row.get("due_date")
+    due_txt = pd.Timestamp(due).strftime("%Y-%m-%d") if pd.notna(due) else ""
+    return f"client:{normalize(row.get('client', ''))}|{due_txt}"
+
+
+def credit_key(date, montant, contrepartie) -> str:
+    """Identifiant stable d'un encaissement pour les décisions manuelles."""
+    date_txt = pd.Timestamp(date).strftime("%Y-%m-%d") if pd.notna(date) else ""
+    return f"{date_txt}|{round(float(montant), 2):.2f}|{normalize(contrepartie)}"
+
+
+def make_decision(action: str, facture: str, date, montant, contrepartie,
+                  motif: str = "") -> dict:
+    """Décision manuelle de rapprochement, sérialisable en JSON (sauvegarde).
+
+    action : « affecter » (valider le candidat pour cette facture),
+    « desaffecter » (corriger une affectation automatique erronée),
+    « rejeter » (ne plus proposer ce candidat pour cette facture).
+    """
+    if action not in ("affecter", "desaffecter", "rejeter"):
+        raise ValueError(f"Action de rapprochement inconnue : {action}")
+    return {"action": action, "facture": facture,
+            "encaissement": credit_key(date, montant, contrepartie),
+            "date": pd.Timestamp(date).strftime("%Y-%m-%d") if pd.notna(date) else "",
+            "montant": round(float(montant), 2),
+            "contrepartie": str(contrepartie), "motif": motif}
+
+
+def decisions_to_json(decisions) -> list:
+    """Structure de décisions prête pour la sauvegarde locale (lot E)."""
+    return [dict(d) for d in (decisions or [])]
+
+
+def decisions_from_json(data) -> list:
+    """Relit des décisions sauvegardées, en ignorant les entrées invalides."""
+    out = []
+    for d in data or []:
+        if isinstance(d, dict) and d.get("action") in ("affecter", "desaffecter", "rejeter") \
+                and d.get("facture") and d.get("encaissement"):
+            out.append(dict(d))
+    return out
+
+
+def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
+                   tolerance: float = 0.01, decisions=None,
+                   fenetre_avant_jours: int = 180,
+                   fenetre_apres_jours: int = 365) -> pd.DataFrame:
+    """Rapproche les factures des encaissements, paiements partiels inclus.
+
+    Règles fondamentales :
+    - un encaissement n'est jamais comptabilisé deux fois (affecté à une
+      seule facture, ou réservé comme candidat à vérifier) ;
+    - plusieurs encaissements peuvent solder une facture, plusieurs
+      factures d'un même client sont traitées par échéance croissante,
+      les montants exacts d'abord ;
+    - un encaissement supérieur au solde restant, ou pouvant solder
+      plusieurs factures identiques du même client, n'est pas affecté
+      automatiquement : statut « À vérifier », candidat listé dans
+      paiements_a_rapprocher, validation manuelle requise. Un
+      rapprochement approximatif n'est pas une validation comptable ;
+    - le montant déjà déclaré réglé dans le fichier factures réduit le
+      restant dû sans consommer d'encaissement bancaire ;
+    - une facture en litige (statut fourni) n'est jamais rapprochée
+      automatiquement ;
+    - contrôle chronologique : un encaissement antérieur à la date
+      d'émission de la facture, ou éloigné de l'échéance de plus de
+      fenetre_avant_jours avant / fenetre_apres_jours après, n'est jamais
+      affecté automatiquement : candidat « À vérifier » avec motif ;
+    - décisions manuelles (voir make_decision) : « affecter » valide un
+      candidat pour une facture précise, « desaffecter » corrige une
+      affectation automatique, « rejeter » écarte un candidat. Aucun
+      rapprochement n'est irréversible : changer la décision suffit.
+
+    Colonnes ajoutées : montant_initial, montant_declare_regle,
+    montant_encaisse (banque), montant_regle (déclaré + banque),
+    solde_restant, paiements (historique affecté),
+    paiements_a_rapprocher (candidats à vérifier),
+    statut_rapprochement (code) et statut_libelle (français).
     """
     generic = {"client", "sarl", "sas", "sasu", "eurl", "sa", "sci", "entreprise", "societe", "groupe"}
-    credits = transactions[transactions["amount"] > 0].copy()
-    credits["used"] = False
-    results = []
-    for _, inv in invoices.iterrows():
-        client_tokens = {t for t in normalize(inv["client"]).split() if len(t) > 2} - generic
-        match = None
-        for idx, tx in credits[~credits["used"]].iterrows():
-            if abs(tx["amount"] - inv["amount"]) > tolerance:
-                continue
-            tx_tokens = {t for t in normalize(tx["counterparty"]).split() if len(t) > 2} - generic
-            if client_tokens & tx_tokens:
-                match = idx
-                break
-        if match is not None:
-            credits.loc[match, "used"] = True
-            results.append({**inv.to_dict(), "rapprochee": True,
-                            "date_encaissement": credits.loc[match, "date"]})
-        else:
-            results.append({**inv.to_dict(), "rapprochee": False, "date_encaissement": pd.NaT})
-    return pd.DataFrame(results)
 
+    def tokens(value) -> set:
+        return {t for t in normalize(value).split() if len(t) > 2} - generic
+
+    credits = transactions[transactions["amount"] > 0].copy() if len(transactions) else transactions.copy()
+    credits["used"] = False
+    credit_tokens = {idx: tokens(tx["counterparty"]) for idx, tx in credits.iterrows()}
+    credit_ref = {idx: normalize(tx["counterparty"]).replace(" ", "") for idx, tx in credits.iterrows()}
+
+    inv_rows = list(invoices.iterrows())
+    # Allocation par échéance croissante, résultat rendu dans l'ordre d'origine.
+    order = sorted(range(len(inv_rows)),
+                   key=lambda i: (pd.Timestamp(inv_rows[i][1]["due_date"])
+                                  if pd.notna(inv_rows[i][1].get("due_date")) else pd.Timestamp.max, i))
+    state = {}
+    for pos in order:
+        _, inv = inv_rows[pos]
+        declared = round(float(inv.get("montant_declare_regle") or 0.0), 2)
+        initial = round(float(inv.get("montant_initial") or (float(inv["amount"]) + declared)), 2)
+        remaining = round(float(inv["amount"]), 2)
+        status_raw = normalize(inv.get("status", ""))
+        state[pos] = {
+            "inv": inv, "declared": declared, "initial": initial,
+            "remaining": remaining, "payments": [], "candidates": [],
+            "tokens": tokens(inv["client"]),
+            "ref": normalize(inv.get("invoice", "")).replace(" ", ""),
+            "litige": any(w in status_raw for w in ("litige", "conteste", "contentieux")),
+            "due": pd.Timestamp(inv["due_date"]) if pd.notna(inv.get("due_date")) else pd.NaT,
+            "issue": pd.Timestamp(inv["issue_date"]) if pd.notna(inv.get("issue_date")) else pd.NaT,
+            "key": invoice_key(inv),
+        }
+
+    decisions = decisions_from_json(decisions)
+    dec_by_pair = {(d["facture"], d["encaissement"]): d["action"] for d in decisions}
+
+    def decision_for(st, idx):
+        tx = credits.loc[idx]
+        return dec_by_pair.get((st["key"], credit_key(tx["date"], tx["amount"],
+                                                      tx["counterparty"])))
+
+    def chrono_motif(st, idx):
+        """None si la date est cohérente, sinon le motif de réserve."""
+        date = pd.Timestamp(credits.loc[idx, "date"])
+        if pd.isna(date):
+            return "Date d'encaissement illisible"
+        if pd.notna(st["issue"]) and date < st["issue"]:
+            return (f"Encaissement antérieur à l'émission de la facture "
+                    f"({st['issue'].strftime('%d/%m/%Y')})")
+        if pd.notna(st["due"]):
+            if date < st["due"] - pd.Timedelta(days=fenetre_avant_jours):
+                return (f"Encaissement très antérieur à l'échéance "
+                        f"({st['due'].strftime('%d/%m/%Y')}, plus de "
+                        f"{fenetre_avant_jours} jours avant)")
+            if date > st["due"] + pd.Timedelta(days=fenetre_apres_jours):
+                return (f"Encaissement très postérieur à l'échéance "
+                        f"({st['due'].strftime('%d/%m/%Y')}, plus de "
+                        f"{fenetre_apres_jours} jours après)")
+        return None
+
+    def add_candidate(st, idx, motif):
+        tx = credits.loc[idx]
+        key = (str(tx["date"]), round(float(tx["amount"]), 2), tx["counterparty"])
+        if any((str(c["date"]), c["montant"], c["contrepartie"]) == key
+               for c in st["candidates"]):
+            return
+        st["candidates"].append({"date": tx["date"],
+                                 "montant": round(float(tx["amount"]), 2),
+                                 "contrepartie": tx["counterparty"], "motif": motif})
+
+    def matches(st, idx) -> bool:
+        if st["tokens"] & credit_tokens[idx]:
+            return True
+        return bool(st["ref"]) and len(st["ref"]) > 3 and st["ref"] in credit_ref[idx]
+
+    def allocate(st, idx, manuel=False):
+        tx = credits.loc[idx]
+        amount = round(float(tx["amount"]), 2)
+        credits.loc[idx, "used"] = True
+        st["payments"].append({"date": tx["date"], "montant": amount,
+                               "contrepartie": tx["counterparty"],
+                               "manuel": manuel})
+        st["remaining"] = round(st["remaining"] - amount, 2)
+
+    active = [state[pos] for pos in order if not state[pos]["litige"]]
+
+    # Passe 0 : affectations manuelles validées explicitement. Elles priment
+    # sur l'automatique, y compris hors fenêtre chronologique ou au-delà du
+    # restant (trop-perçu signalé par un solde restant nul). Un encaissement
+    # déjà consommé par une autre décision n'est jamais réutilisé.
+    for st in active:
+        for idx in list(credits.index[~credits["used"]]):
+            if decision_for(st, idx) == "affecter" and matches(st, idx):
+                allocate(st, idx, manuel=True)
+
+    # Passe 1 : montants exacts. Si le même encaissement peut solder
+    # plusieurs factures du même client, il est réservé « à vérifier »
+    # pour chacune, comptabilisé pour aucune.
+    for st in active:
+        if st["remaining"] <= tolerance:
+            continue
+        for idx in credits.index[~credits["used"]]:
+            amount = round(float(credits.loc[idx, "amount"]), 2)
+            if abs(amount - st["remaining"]) > tolerance or not matches(st, idx):
+                continue
+            if decision_for(st, idx) in ("desaffecter", "rejeter"):
+                continue
+            motif = chrono_motif(st, idx)
+            if motif:
+                add_candidate(st, idx, motif)
+                continue
+            rivals = [o for o in active if o is not st and o["remaining"] > tolerance
+                      and abs(amount - o["remaining"]) <= tolerance and matches(o, idx)
+                      and chrono_motif(o, idx) is None
+                      and decision_for(o, idx) not in ("desaffecter", "rejeter")]
+            if rivals:
+                credits.loc[idx, "used"] = True  # réservé, jamais compté deux fois
+                cand = {"date": credits.loc[idx, "date"], "montant": amount,
+                        "contrepartie": credits.loc[idx, "counterparty"],
+                        "motif": "Peut solder plusieurs factures du même client"}
+                st["candidates"].append(cand)
+                for rival in rivals:
+                    rival["candidates"].append(cand)
+            else:
+                allocate(st, idx)
+            break
+
+    # Passe 2 : paiements partiels, puis candidats supérieurs au restant.
+    for st in active:
+        if st["remaining"] <= tolerance:
+            continue
+        for idx in list(credits.index[~credits["used"]]):
+            if st["remaining"] <= tolerance:
+                break
+            if not matches(st, idx):
+                continue
+            if decision_for(st, idx) in ("desaffecter", "rejeter"):
+                continue
+            motif = chrono_motif(st, idx)
+            if motif:
+                add_candidate(st, idx, motif)
+                continue
+            amount = round(float(credits.loc[idx, "amount"]), 2)
+            if amount <= st["remaining"] + tolerance:
+                allocate(st, idx)
+            else:
+                add_candidate(st, idx, "Encaissement supérieur au solde restant")
+
+    # Un candidat finalement affecté à une autre facture n'est plus à vérifier ici.
+    allocated = {(str(p["date"]), p["montant"], p["contrepartie"])
+                 for st in state.values() for p in st["payments"]}
+    for st in state.values():
+        st["candidates"] = [
+            c for c in st["candidates"]
+            if (str(c["date"]), c["montant"], c["contrepartie"]) not in allocated
+            and dec_by_pair.get((st["key"], credit_key(c["date"], c["montant"],
+                                                       c["contrepartie"])))
+            not in ("desaffecter", "rejeter")]
+
+    results = []
+    for pos, (_, inv) in enumerate(inv_rows):
+        st = state[pos]
+        bank_paid = round(sum(p["montant"] for p in st["payments"]), 2)
+        settled = not st["litige"] and st["remaining"] <= tolerance
+        if st["litige"]:
+            status = "litige"
+        elif settled:
+            status = "soldee"
+        elif st["candidates"]:
+            status = "a_valider"
+        elif st["payments"] or st["declared"] > 0:
+            status = "partielle"
+        else:
+            status = "non_rapprochee"
+        results.append({**inv.to_dict(), "rapprochee": settled,
+                        "date_encaissement": st["payments"][-1]["date"] if settled and st["payments"] else pd.NaT,
+                        "montant_initial": st["initial"],
+                        "montant_declare_regle": st["declared"],
+                        "montant_encaisse": bank_paid,
+                        "montant_regle": round(st["declared"] + bank_paid, 2),
+                        "solde_restant": max(st["remaining"], 0.0),
+                        "paiements": st["payments"],
+                        "paiements_a_rapprocher": [] if settled else st["candidates"],
+                        "statut_rapprochement": status,
+                        "statut_libelle": STATUTS_RAPPROCHEMENT[status]})
+    return pd.DataFrame(results)
 
 def reminder_level(days_late: int) -> str:
     if days_late <= 15:
@@ -435,7 +732,11 @@ def all_reminders(invoices: pd.DataFrame, sender: str = "Le service comptabilit�
 def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, weeks: int = 13,
                     today=None, client_delay_days: int = 0, revenue_change_pct: float = 0.0,
                     opening_balance: float = 0.0,
-                    exclude_payroll_from_history: bool = False) -> pd.DataFrame:
+                    exclude_payroll_from_history: bool = False,
+                    inflow_factor: float = 1.0, outflow_factor: float = 1.0,
+                    supplier_payments: pd.DataFrame | None = None,
+                    transfers: pd.DataFrame | None = None,
+                    transfer_decisions: dict | None = None) -> pd.DataFrame:
     """Prévision glissante. Le solde initial est explicite (solde d'ouverture
     avant la première opération importée). Les charges classées en salaires
     sont exclues de la moyenne historique si la paie est ajoutée séparément.
@@ -445,6 +746,10 @@ def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, week
     if revenue_change_pct < -100:
         raise ValueError("revenue_change_pct ne peut pas être inférieur à -100 %")
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    # Transferts internes validés manuellement : exclus des flux consolidés
+    # (les deux jambes, solde inchangé), jamais sans validation explicite.
+    if transfers is not None and len(transfers):
+        df = consolidated_transactions(df, transfers, transfer_decisions)
     recent = df[(df["date"] > today - pd.Timedelta(weeks=12)) & (df["date"] <= today)].copy()
     if exclude_payroll_from_history and "category" in recent.columns:
         recent = recent[recent["category"].map(normalize) != normalize("Salaires et charges sociales")]
@@ -460,14 +765,31 @@ def weekly_forecast(df: pd.DataFrame, invoices: pd.DataFrame | None = None, week
         start = today + pd.Timedelta(weeks=w - 1)
         end = today + pd.Timedelta(weeks=w)
         expected = 0.0
-        if invoices is not None and len(invoices):
-            due = invoices["due_date"] + pd.Timedelta(days=client_delay_days)
-            expected = float(invoices.loc[(due >= start) & (due < end), "amount"].sum())
-        net = avg_in + avg_out + expected
+        pending = _expected_invoices(invoices)
+        if pending is not None:
+            # Échéance effective bornée à aujourd'hui : une facture en
+            # retard est attendue en semaine 1, jamais omise.
+            due = (pending["due_date"] + pd.Timedelta(days=client_delay_days)).clip(lower=today)
+            expected = float(pending.loc[(due >= start) & (due < end), "amount"].sum())
+        # Anti double comptage : les factures attendues remplacent la
+        # moyenne d'encaissements quand elles la dépassent, au lieu de s'y ajouter.
+        inflow = max(avg_in, expected) * inflow_factor
+        supplier_due_week = 0.0
+        if supplier_payments is not None and len(supplier_payments):
+            s_due = pd.to_datetime(supplier_payments["date"]).clip(lower=today)
+            supplier_due_week = float(supplier_payments.loc[
+                (s_due >= start) & (s_due < end), "amount"].sum())
+        # Même logique côté décaissements : l'échéance fournisseur connue
+        # remplace l'estimation récurrente quand elle la dépasse, comptée
+        # une seule fois, jamais ajoutée à la moyenne historique.
+        outflow = min(avg_out * outflow_factor, -supplier_due_week)
+        net = inflow + outflow
         balance += net
         rows.append({"semaine": w, "debut": start, "encaissements_moyens": round(avg_in, 2),
-                     "decaissements_moyens": round(avg_out, 2),
-                     "factures_a_echoir": round(expected, 2),
+                     "decaissements_moyens": round(avg_out * outflow_factor, 2),
+                     "factures_a_echoir": round(expected, 2), "encaissement_retenu": round(inflow, 2),
+                     "factures_fournisseurs_a_echoir": round(supplier_due_week, 2),
+                     "decaissement_retenu": round(outflow, 2),
                      "flux_net": round(net, 2), "solde_projete": round(balance, 2)})
     return pd.DataFrame(rows)
 
@@ -487,9 +809,13 @@ def health_indicators(df: pd.DataFrame, invoices: pd.DataFrame | None = None, to
         overdue = invoices[invoices["due_date"] < today]
         if len(overdue):
             dso = int((today - overdue["due_date"]).dt.days.mean())
+    fresh = data_freshness(df, today=today)
     return {"solde": round(balance, 2), "decaissements_mensuels_moyens": round(avg_out, 2),
             "flux_net_mensuel_moyen": round(avg_net, 2), "runway_mois": runway,
-            "retard_moyen_jours": dso}
+            "retard_moyen_jours": dso,
+            "derniere_operation": fresh["derniere_operation"],
+            "donnees_obsoletes": fresh["obsolete"],
+            "anciennete_donnees_jours": fresh["jours"]}
 
 def period_delta(df: pd.DataFrame, start, end) -> dict:
     """Compare deux périodes de même durée, bornes inclusives."""
@@ -642,7 +968,12 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
                                  today=None, client_delay_days: int = 0,
                                  revenue_change_pct: float = 0.0,
                                  charges_rate: float = 0.42,
-                                 opening_balance: float = 0.0) -> pd.DataFrame:
+                                 opening_balance: float = 0.0,
+                                 inflow_factor: float = 1.0,
+                                 outflow_factor: float = 1.0,
+                                 supplier_payments: pd.DataFrame | None = None,
+                                 transfers: pd.DataFrame | None = None,
+                                 transfer_decisions: dict | None = None) -> pd.DataFrame:
     """Prévision 13 semaines incluant la paie comme décaissement programmé.
 
     Le coût employeur estimé est réparti sur les semaines contenant le
@@ -650,7 +981,7 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
     « Salaires et charges sociales » sont exclus de la moyenne historique
     par weekly_forecast afin d'éviter le double comptage avec cette estimation.
     """
-    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance, exclude_payroll_from_history=employees is not None and len(employees) > 0)
+    base = weekly_forecast(df, invoices, weeks, today, client_delay_days, revenue_change_pct, opening_balance=opening_balance, exclude_payroll_from_history=employees is not None and len(employees) > 0, inflow_factor=inflow_factor, outflow_factor=outflow_factor, supplier_payments=supplier_payments, transfers=transfers, transfer_decisions=transfer_decisions)
     if employees is None or not len(employees):
         base["paie_programmee"] = 0.0
         return base
@@ -663,7 +994,8 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
         payroll.append(-monthly_cost if paydays else 0.0)
     base["paie_programmee"] = payroll
     base["flux_net"] = (base["flux_net"] + base["paie_programmee"]).round(2)
-    start_balance = float(opening_balance) + float(df["amount"].sum())
+    _df_bal = consolidated_transactions(df, transfers, transfer_decisions) if transfers is not None and len(transfers) else df
+    start_balance = float(opening_balance) + float(_df_bal["amount"].sum())
     base["solde_projete"] = (start_balance + base["flux_net"].cumsum()).round(2)
     return base
 
@@ -673,7 +1005,10 @@ def weekly_forecast_with_payroll(df: pd.DataFrame, invoices: pd.DataFrame | None
 
 def executive_summary(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
                       employees: pd.DataFrame | None = None, today=None,
-                      opening_balance: float = 0.0) -> dict:
+                      opening_balance: float = 0.0,
+                      supplier_payments: pd.DataFrame | None = None,
+                      transfers: pd.DataFrame | None = None,
+                      transfer_decisions: dict | None = None) -> dict:
     """Synthèse dirigeant basée sur les mouvements complets et un solde d'ouverture explicite."""
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
     health = health_indicators(df, invoices, today=today, opening_balance=opening_balance)
@@ -697,7 +1032,7 @@ def executive_summary(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
             alerts.append("Le solde ne couvre pas la prochaine paie")
     if health["runway_mois"] is not None and health["runway_mois"] < 2:
         alerts.append(f"Autonomie faible : {health['runway_mois']} mois de décaissements")
-    weekly = weekly_forecast_with_payroll(df, invoices, employees, today=today, opening_balance=opening_balance)
+    weekly = weekly_forecast_with_payroll(df, invoices, employees, today=today, opening_balance=opening_balance, supplier_payments=supplier_payments, transfers=transfers, transfer_decisions=transfer_decisions)
     negative = weekly[weekly["solde_projete"] < 0]
     if len(negative):
         alerts.append(f"Solde projeté négatif en semaine {int(negative['semaine'].iloc[0])}")
@@ -728,8 +1063,23 @@ def collection_plan(invoices: pd.DataFrame, today=None) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values("montant_du", ascending=False).reset_index(drop=True)
 
 
+def parse_date_fr(value):
+    """Date ISO (AAAA-MM-JJ) jamais inversée, sinon format français jour/mois."""
+    text = str(value).strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}", text):
+        return pd.to_datetime(text, errors="coerce", format="ISO8601")
+    return pd.to_datetime(text, errors="coerce", dayfirst=True, format="mixed")
+
+
 CHANTIER_ALIASES = {
-    "chantier": ["chantier", "affaire", "projet"],
+    "reference": ["reference", "ref", "code chantier", "numero"],
+    "chantier": ["chantier", "affaire", "projet", "nom du chantier"],
+    "adresse": ["adresse", "lieu"],
+    "date_debut": ["date de demarrage", "date de démarrage", "date debut", "date début", "debut"],
+    "date_fin_prevue": ["date de fin previsionnelle", "date de fin prévisionnelle", "date fin", "fin prevue"],
+    "avenants": ["avenants", "avenant", "montant des avenants"],
+    "responsable": ["responsable", "conducteur de travaux", "chef de chantier"],
+    "statut": ["statut", "etat", "état"],
     "client": ["client", "maitre d'ouvrage", "maître d'ouvrage"],
     "marche": ["montant du marche", "montant du marché", "marche", "marché"],
     "facture": ["facture", "situe", "situé", "travaux factures"],
@@ -753,8 +1103,11 @@ def preprocess_chantiers(df: pd.DataFrame) -> pd.DataFrame:
     df = df.rename(columns=mapping)
     for col in CHANTIER_ALIASES:
         if col not in df.columns:
-            df[col] = 0 if col not in ("chantier", "client") else ""
-    for col in ("marche", "facture", "encaisse", "retenue", "avancement"):
+            df[col] = 0 if col not in ("chantier", "client", "reference", "adresse",
+                                       "responsable", "statut", "date_debut", "date_fin_prevue") else ""
+    for col in ("date_debut", "date_fin_prevue"):
+        df[col] = df[col].map(lambda v: parse_date_fr(v) if str(v).strip() else pd.NaT)
+    for col in ("marche", "avenants", "facture", "encaisse", "retenue", "avancement"):
         df[col] = pd.to_numeric(df[col].astype(str).str.replace(" ", "").str.replace(",", ".")
                                 .str.replace("%", ""), errors="coerce").fillna(0)
     return df[list(CHANTIER_ALIASES)].reset_index(drop=True)
@@ -763,10 +1116,34 @@ def preprocess_chantiers(df: pd.DataFrame) -> pd.DataFrame:
 def chantier_analysis(df: pd.DataFrame) -> pd.DataFrame:
     """Trésorerie par chantier : reste à facturer, reste à encaisser, retenues."""
     out = df.copy()
-    out["reste_a_facturer"] = (out["marche"] - out["facture"]).round(2)
+    if "avenants" not in out.columns:
+        out["avenants"] = 0.0
+    out["marche_total"] = (out["marche"] + out["avenants"].fillna(0)).round(2)
+    out["reste_a_facturer"] = (out["marche_total"] - out["facture"]).round(2)
     out["reste_a_encaisser"] = (out["facture"] - out["encaisse"]).round(2)
     out["tresorerie_bloquee"] = (out["reste_a_encaisser"] + out["retenue"]).round(2)
-    out["pct_facture"] = (out["facture"].div(out["marche"].where(out["marche"] != 0)) * 100).round(1).fillna(0)
+    out["pct_facture"] = (out["facture"].div(out["marche_total"].where(out["marche_total"] != 0)) * 100).round(1).fillna(0)
+
+    def _incoherences(row):
+        notes = []
+        if row["marche"] < 0 or row.get("avenants", 0) < 0:
+            notes.append("Marché ou avenants négatifs")
+        if not 0 <= row["avancement"] <= 100:
+            notes.append(f"Avancement hors 0-100 % : {row['avancement']}")
+        debut, fin = row.get("date_debut"), row.get("date_fin_prevue")
+        if pd.notna(debut) and pd.notna(fin) and pd.Timestamp(fin) < pd.Timestamp(debut):
+            notes.append("Fin prévisionnelle antérieure au démarrage")
+        if row["encaisse"] > row["facture"]:
+            notes.append("Encaissé supérieur au facturé")
+        if row["marche_total"] > 0 and row["facture"] > row["marche_total"]:
+            notes.append("Facturé supérieur au marché total")
+        if row["retenue"] < 0:
+            notes.append("Retenue de garantie négative")
+        elif row["facture"] > 0 and row["retenue"] > row["facture"]:
+            notes.append("Retenue supérieure au facturé")
+        return notes
+
+    out["incoherences"] = out.apply(_incoherences, axis=1)
     return out.sort_values("tresorerie_bloquee", ascending=False).reset_index(drop=True)
 
 
@@ -891,3 +1268,271 @@ def office_expenses(df: pd.DataFrame) -> pd.DataFrame:
                      "moyenne_mensuelle": round(avg, 2), "dernier_mois": round(last, 2),
                      "tendance_pct": round((abs(last) - abs(avg)) / abs(avg) * 100, 1) if avg else 0})
     return pd.DataFrame(rows).sort_values("total").reset_index(drop=True)
+
+
+def data_freshness(df: pd.DataFrame, today=None, stale_after_days: int = 14) -> dict:
+    """Fraîcheur des données bancaires : dernière opération et ancienneté."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    if df is None or not len(df):
+        return {"derniere_operation": None, "jours": None, "obsolete": True}
+    last = pd.Timestamp(df["date"].max()).normalize()
+    days = int((today - last).days)
+    return {"derniere_operation": last, "jours": days, "obsolete": days > stale_after_days}
+
+
+def _stable_id(text: str) -> str:
+    """Identifiant stable et court d'une détection (décisions conservées)."""
+    import hashlib
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:12]
+
+
+_LEGAL_FORMS = {"sarl", "sas", "sasu", "sa", "eurl", "sci", "snc", "gie", "ei", "eirl"}
+
+
+def _counterparty_key(text) -> str:
+    """Clé contrepartie pour doublons : casse, accents, ponctuation et forme
+    juridique ignorés ("FOURNISSEUR X SARL" = "Fournisseur X")."""
+    words = re.sub(r"[^a-z0-9 ]", " ", normalize(text)).split()
+    return " ".join(w for w in words if w not in _LEGAL_FORMS)
+
+
+def find_duplicates(df: pd.DataFrame) -> pd.DataFrame:
+    """Transactions potentiellement dupliquées (même date, montant, contrepartie).
+
+    Détection uniquement : aucune suppression automatique, validation manuelle.
+    """
+    if df is None or not len(df):
+        return pd.DataFrame(columns=[*df.columns, "empreinte", "occurrences"]) if df is not None else pd.DataFrame()
+    out = df.copy()
+    out["empreinte"] = (out["date"].astype(str) + "|" + out["amount"].round(2).astype(str)
+                        + "|" + out["counterparty"].map(_counterparty_key)
+                        + "|" + (out["account"].astype(str) if "account" in out.columns else ""))
+    counts = out.groupby("empreinte")["amount"].transform("count")
+    out["occurrences"] = counts
+    exact = out[counts > 1].copy()
+    exact["confiance"] = "Élevée"
+    exact["type_detection"] = "Doublon exact"
+    # Quasi-doublons : même montant et contrepartie, dates à 2 jours près,
+    # mais empreinte différente (date ou compte différent).
+    quasi_rows = []
+    seen = set(exact.index)
+    ordered = out.sort_values("date")
+    for idx, row in ordered.iterrows():
+        if idx in seen:
+            continue
+        near = ordered[(ordered.index != idx)
+                       & (ordered["amount"].round(2) == round(row["amount"], 2))
+                       & (ordered["counterparty"].map(_counterparty_key) == _counterparty_key(row["counterparty"]))
+                       & ((ordered["date"] - row["date"]).abs().dt.days.between(1, 2))]
+        if len(near):
+            quasi_rows.append(idx)
+    quasi = out.loc[quasi_rows].copy() if quasi_rows else out.iloc[0:0].copy()
+    if len(quasi):
+        quasi["confiance"] = "Moyenne"
+        quasi["type_detection"] = "Quasi-doublon (dates proches)"
+    result = pd.concat([exact, quasi]).sort_values(["empreinte", "date"]).reset_index(drop=True)
+    ids = []
+    for _, row in result.iterrows():
+        if row["type_detection"] == "Doublon exact":
+            ids.append("dup-" + _stable_id(row["empreinte"]))
+        else:
+            # Un quasi-doublon est une paire/grappe : même identifiant pour
+            # toutes ses lignes, sinon la décision se prend ligne par ligne.
+            cluster = result[(result["type_detection"] != "Doublon exact")
+                             & (result["amount"].round(2) == round(row["amount"], 2))
+                             & (result["counterparty"].map(_counterparty_key)
+                                == _counterparty_key(row["counterparty"]))]
+            key = (f"quasi|{round(row['amount'], 2)}|{_counterparty_key(row['counterparty'])}"
+                   f"|{cluster['date'].min()}")
+            ids.append("dup-" + _stable_id(key))
+    result["detection_id"] = ids
+    return result
+
+
+def find_internal_transfers(df: pd.DataFrame, window_days: int = 3) -> pd.DataFrame:
+    """Paires débit/crédit de même montant entre comptes différents.
+
+    Signalées comme transferts internes probables à valider ; elles ne sont
+    ni supprimées ni exclues automatiquement des totaux consolidés.
+    """
+    cols = ["detection_id", "date_debit", "compte_debit", "date_credit", "compte_credit", "montant", "contrepartie", "confiance", "debit_index", "credit_index"]
+    if df is None or not len(df) or "account" not in df.columns:
+        return pd.DataFrame(columns=cols)
+    debits = df[df["amount"] < 0].sort_values(["date"])
+    credits = df[df["amount"] > 0]
+    used, rows = set(), []
+    for _, debit in debits.iterrows():
+        candidates = []
+        for idx, credit in credits.iterrows():
+            if idx in used or credit["account"] == debit["account"]:
+                continue
+            if abs(abs(debit["amount"]) - credit["amount"]) > 0.01:
+                continue
+            delta = abs((credit["date"] - debit["date"]).days)
+            if delta > window_days:
+                continue
+            candidates.append((delta, str(idx), idx, credit))
+        if not candidates:
+            continue
+        candidates.sort(key=lambda c: (c[0], c[1]))
+        delta, _, idx, credit = candidates[0]
+        used.add(idx)
+        internal_words = ("virement", "transfert", "compte", "interne", "treasury")
+        looks_internal = any(w in normalize(debit["counterparty"]) or w in normalize(credit["counterparty"])
+                             for w in internal_words)
+        same_party = _counterparty_key(debit["counterparty"]) == _counterparty_key(credit["counterparty"])
+        if delta == 0 and (looks_internal or same_party):
+            confiance = "Élevée"
+        elif looks_internal or same_party:
+            confiance = "Moyenne"
+        else:
+            # Deux contreparties externes différentes : faux positif probable
+            # (paiement fournisseur + encaissement client de même montant).
+            confiance = "Faible"
+        rows.append({"detection_id": "trf-" + _stable_id(
+                         f"{debit['date']}|{debit['account']}|{credit['account']}|{abs(debit['amount']):.2f}"),
+                     "date_debit": debit["date"], "compte_debit": debit["account"],
+                     "date_credit": credit["date"], "compte_credit": credit["account"],
+                     "montant": abs(debit["amount"]), "contrepartie": debit["counterparty"],
+                     "confiance": confiance,
+                     "debit_index": debit.name, "credit_index": idx})
+    # Deux transferts identiques le même jour partagent la même empreinte :
+    # suffixer les occurrences suivantes pour que confirmer l'un n'exclue
+    # jamais l'autre (et que les clés d'interface restent uniques).
+    seen_ids: dict[str, int] = {}
+    for row in rows:
+        seen_ids[row["detection_id"]] = seen_ids.get(row["detection_id"], 0) + 1
+        if seen_ids[row["detection_id"]] > 1:
+            row["detection_id"] = f"{row['detection_id']}-{seen_ids[row['detection_id']]}"
+    return pd.DataFrame(rows, columns=cols)
+
+
+def consolidated_transactions(df: pd.DataFrame, transfers: pd.DataFrame,
+                              decisions: dict | None = None) -> pd.DataFrame:
+    """Transactions consolidées après validation manuelle des transferts.
+
+    Seuls les transferts explicitement confirmés par l'utilisateur sont
+    exclus (les deux jambes). Sans décision, ou si rejeté, rien n'est
+    exclu : la détection ne modifie jamais les indicateurs d'elle-même.
+    Réversible : changer la décision réintègre les lignes.
+    """
+    decisions = decisions or {}
+    if df is None or transfers is None or not len(transfers):
+        return df
+    excluded = set()
+    for _, tr in transfers.iterrows():
+        if decisions.get(tr.get("detection_id")) == "confirme":
+            excluded.update([tr.get("debit_index"), tr.get("credit_index")])
+    excluded.discard(None)
+    return df.drop(index=[i for i in excluded if i in df.index])
+
+
+# --- Lot D : scénarios et décomposition des flux de prévision ---
+
+SCENARIOS_PREVISION = {
+    "prudent": {"inflow_factor": 0.8, "outflow_factor": 1.1,
+                "hypotheses": "Encaissements retenus à 80 % (factures attendues jamais garanties), décaissements récurrents majorés de 10 %, échéances fournisseurs connues comptées une fois, paie programmée inchangée, transferts internes validés exclus."},
+    "realiste": {"inflow_factor": 1.0, "outflow_factor": 1.0,
+                 "hypotheses": "Moyennes historiques des 12 dernières semaines, factures clients à échoir (retards inclus en semaine 1) et échéances fournisseurs comptées une seule fois, paie programmée le 28, transferts internes validés exclus."},
+    "optimiste": {"inflow_factor": 1.1, "outflow_factor": 0.95,
+                  "hypotheses": "Encaissements majorés de 10 % (estimation optimiste, pas une garantie), décaissements récurrents réduits de 5 %, échéances fournisseurs connues comptées une fois, paie programmée inchangée, transferts internes validés exclus."},
+}
+
+
+def forecast_scenarios(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
+                       employees: pd.DataFrame | None = None, weeks: int = 13,
+                       today=None, opening_balance: float = 0.0,
+                       supplier_payments: pd.DataFrame | None = None,
+                       transfers: pd.DataFrame | None = None,
+                       transfer_decisions: dict | None = None) -> dict:
+    """Trois scénarios ordonnés prudent <= réaliste <= optimiste, hypothèses incluses.
+
+    Estimations uniquement : aucun solde projeté n'est un solde bancaire garanti.
+    """
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    fresh = data_freshness(df, today=today)
+    out = {}
+    for name, params in SCENARIOS_PREVISION.items():
+        frame = weekly_forecast_with_payroll(
+            df, invoices, employees, weeks=weeks, today=today,
+            opening_balance=opening_balance,
+            inflow_factor=params["inflow_factor"],
+            outflow_factor=params["outflow_factor"],
+            supplier_payments=supplier_payments, transfers=transfers,
+            transfer_decisions=transfer_decisions)
+        out[name] = {"prevision": frame, "hypotheses": params["hypotheses"],
+                     "solde_final_estime": float(frame["solde_projete"].iloc[-1]) if len(frame) else None}
+    out["fraicheur"] = fresh
+    out["avertissement"] = (
+        f"Données bancaires anciennes : dernière opération il y a {fresh['jours']} jours, "
+        "prévisions à interpréter avec prudence." if fresh["obsolete"] and fresh["jours"] is not None
+        else None)
+    out["mention"] = "Projections estimées à partir des données importées, pas des soldes bancaires garantis."
+    return out
+
+
+def forecast_breakdown(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
+                       employees: pd.DataFrame | None = None, today=None,
+                       opening_balance: float = 0.0, supplier_due: dict | None = None,
+                       transfers: pd.DataFrame | None = None,
+                       transfer_decisions: dict | None = None) -> dict:
+    """Décomposition explicite des flux utilisés par la prévision.
+
+    Distingue solde actuel, historique, récurrents, factures à échoir,
+    factures déjà encaissées (exclues), paie, fournisseurs et exceptionnel.
+    Les échéances fournisseurs ne sont pas renseignées dans les données
+    actuelles : valeur None explicite plutôt qu'un zéro trompeur.
+    """
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    recent = df[(df["date"] > today - pd.Timedelta(weeks=12)) & (df["date"] <= today)] if len(df) else df
+    hist_in = float(recent.loc[recent["amount"] > 0, "amount"].sum()) if len(recent) else 0.0
+    payroll_cat = normalize("Salaires et charges sociales")
+    recurring_out = recent[(recent["amount"] < 0)
+                           & (recent["category"].map(normalize) != payroll_cat)] if len(recent) and "category" in recent.columns else recent[recent["amount"] < 0] if len(recent) else recent
+    pending = _expected_invoices(invoices)
+    already_collected = 0.0
+    if invoices is not None and len(invoices):
+        if "montant_regle" in invoices.columns:
+            already_collected = float(invoices["montant_regle"].fillna(0).sum())
+        elif "montant_declare_regle" in invoices.columns:
+            already_collected = float(invoices["montant_declare_regle"].fillna(0).sum())
+    exceptional = 0.0
+    if len(recent) and "category" in recent.columns:
+        flagged = anomalies(recent)
+        exceptional = float(flagged.loc[flagged["amount"] < 0, "amount"].sum()) if len(flagged) else 0.0
+    return {
+        "solde_actuel_estime": round(float(opening_balance) + float(df["amount"].sum()), 2),
+        "solde_ouverture": round(float(opening_balance), 2),
+        "encaissements_historiques_12_semaines": round(hist_in, 2),
+        "encaissements_recurrents_hebdomadaires": round(hist_in / 12, 2),
+        "factures_clients_a_echoir": round(float(pending["amount"].sum()), 2) if pending is not None else 0.0,
+        "factures_deja_encaissees_exclues": round(already_collected, 2),
+        "decaissements_recurrents_12_semaines_hors_paie": round(float(recurring_out["amount"].sum()), 2) if len(recurring_out) else 0.0,
+        "salaires_charges_mensuels_estimes": payroll_summary(employees)["cout_employeur_mensuel"] if employees is not None and len(employees) else None,
+        "echeances_fournisseurs": supplier_due,
+        "echeances_fournisseurs_note": (
+            f"Factures fournisseurs non réglées : {supplier_due['total']:,.0f} € "
+            f"(dont {supplier_due['en_retard']:,.0f} € en retard, "
+            f"{supplier_due['sous_30_jours']:,.0f} € sous 30 jours), d'après le module Achats."
+            if supplier_due else
+            "Non renseignées : importez le module Achats pour les inclure dans la prévision."),
+        "depenses_exceptionnelles_12_semaines": round(exceptional, 2),
+        "transferts_internes_valides_exclus": _validated_transfers_summary(transfers, transfer_decisions),
+        "fraicheur": data_freshness(df, today=today),
+        "mention": "Estimations, pas des soldes bancaires garantis.",
+    }
+
+
+def _validated_transfers_summary(transfers, decisions) -> dict:
+    """Flux 9 : transferts internes validés, exclus des flux consolidés."""
+    decisions = decisions or {}
+    if transfers is None or not len(transfers):
+        return {"nombre": 0, "montant": 0.0,
+                "note": "Aucun transfert interne validé : rien n'est exclu des flux."}
+    confirmed = transfers[transfers["detection_id"].map(
+        lambda i: decisions.get(i) == "confirme")] if "detection_id" in transfers.columns else transfers.iloc[0:0]
+    return {"nombre": int(len(confirmed)),
+            "montant": round(float(confirmed["montant"].sum()), 2) if len(confirmed) else 0.0,
+            "note": ("Transferts internes validés manuellement, exclus des encaissements "
+                     "et décaissements consolidés (réversible)." if len(confirmed) else
+                     "Aucun transfert interne validé : rien n'est exclu des flux.")}

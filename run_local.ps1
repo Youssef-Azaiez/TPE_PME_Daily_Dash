@@ -22,5 +22,6 @@ if (-not $SkipInstall) {
     & $Pip install -r requirements.txt -r requirements-dev.txt
 }
 
-$env:APP_ENV = "development"
+# Lancement local de démonstration, explicite : données fictives uniquement.
+$env:APP_ENV = "demo"
 & $Python -m streamlit run (Join-Path $ProjectRoot "app.py")

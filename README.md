@@ -81,8 +81,12 @@ utilisateur.
 - `app.py` — interface Streamlit et visualisations Altair.
 - `auth.py` — authentification, rôles, journal d'audit.
 - `demo_pilotage.py` et `data/` — données de démonstration fictives.
-- `tests/test_core.py` — 20 tests unitaires, lancés automatiquement par
-  GitHub Actions à chaque modification.
+- `btp.py` — modules BTP réels (achats, cautions, documents,
+  sous-traitants, échéances, validations) par imports CSV/XLSX validés.
+- `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
+- `backup.py` — sauvegarde et restauration locales JSON v2 avec SHA-256, chiffrement par mot de passe optionnel.
+- `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
+- `tests/` — 158 tests unitaires.
 
 ## Lancer en local
 
@@ -91,9 +95,13 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Les comptes de démonstration sont actifs par défaut. En production,
-définir les comptes dans `.streamlit/secrets.toml` (voir
-`.streamlit/secrets.toml.example`), jamais dans le code.
+Les comptes de démonstration ne sont jamais actifs par défaut : ils
+exigent une activation explicite (`APP_ENV=demo` ou
+`ALLOW_DEMO_USERS=true`, données fictives uniquement, avertissement
+affiché) et sont refusés en production. Sinon, définir les comptes
+dans `.streamlit/secrets.toml` (voir `.streamlit/secrets.toml.example`),
+jamais dans le code ; sans comptes ni activation démo, le démarrage
+est refusé avec la marche à suivre.
 
 ## Sécurité et limites
 
@@ -107,10 +115,14 @@ bancaire automatique ni de comptabilité intégrée.
 ## Lancement local et garde-fou production
 
 Sous Windows, `run_local.ps1` crée l'environnement virtuel, installe les
-dépendances et lance Streamlit en mode développement. Les comptes de
-démonstration ne sont actifs qu'en mode développement explicite ; en
-production, définir `APP_ENV=production` et les comptes dans les secrets
-Streamlit, jamais dans le code. Voir `SECURITY.md` et la checklist
+dépendances et lance Streamlit. Les comptes de démonstration ne sont
+JAMAIS actifs par défaut : il faut les activer explicitement avec
+`APP_ENV=demo` ou `ALLOW_DEMO_USERS=true` (données fictives uniquement).
+Sans comptes configurés ni activation démo, le démarrage est refusé.
+En production, définir `APP_ENV=production` et les comptes dans les
+secrets Streamlit, jamais dans le code. La démonstration publique doit
+donc déclarer `APP_ENV=demo` dans ses secrets Streamlit pour continuer
+à fonctionner après fusion de ce changement. Voir `SECURITY.md` et la checklist
 d'ouverture publique avant tout usage avec des données réelles.
 
 ## Modules opérationnels
@@ -118,3 +130,83 @@ d'ouverture publique avant tout usage avec des données réelles.
 Répertoires clients et fournisseurs importables en CSV/XLSX avec contrôle
 des emails et doublons, et contrôle des coûts par chantier : budget,
 engagé, facturé, payé, reste à payer et écart budgétaire.
+
+## Utilisation locale (sans base de données)
+
+L'application fonctionne intégralement en local, sans Supabase :
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate        # Windows ; source .venv/bin/activate sous Linux/macOS
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Imports CSV/XLSX : exports bancaires, factures clients, fiches salariés,
+chantiers, coûts par chantier, répertoires clients/fournisseurs. Les lignes
+illisibles sont rejetées avec un motif et leur numéro de ligne source ;
+aucun montant invalide ou non fini n'entre dans les indicateurs.
+
+Sauvegarde locale (format v2, les sauvegardes v1 restent lisibles) :
+bouton « Sauvegarde locale complète (JSON) » dans la barre latérale —
+13 catégories de données (transactions, factures, salariés, chantiers,
+clients, fournisseurs, coûts, achats, cautions, documents,
+sous-traitants, échéances, validations), règles de catégorisation,
+décisions de rapprochement et de détection, solde d'ouverture et
+paramètres de prévision, date, somme de contrôle SHA-256.
+Restauration : réimporter le fichier, vérifier le récapitulatif,
+sauvegarder l'état actuel si besoin (bouton dédié), confirmer
+explicitement le remplacement. Une sauvegarde altérée est refusée.
+Chiffrement optionnel par mot de passe (8 caractères minimum) :
+PBKDF2-HMAC-SHA256, 600 000 itérations, sel aléatoire, puis Fernet
+(AES-128-CBC + HMAC) via la bibliothèque `cryptography`, seule
+dépendance ajoutée pour ce chiffrement, sans aucun service réseau.
+Le mot de passe n'est ni stocké ni journalisé ; sans lui, une
+sauvegarde chiffrée est irrécupérable.
+
+Supabase est facultatif : s'il est configuré dans les secrets Streamlit
+(`SUPABASE_URL` en https et `SUPABASE_KEY`), l'historique des actions est
+permanent et partagé. Sans lui, l'historique reste en session et tout le
+reste fonctionne à l'identique. Variables reconnues : `APP_ENV` (`demo` pour activer explicitement les
+comptes de démonstration, `production` pour les interdire et exiger des
+comptes en secrets ; sans valeur, aucun compte démo), `ALLOW_DEMO_USERS`,
+`SUPABASE_URL`, `SUPABASE_KEY`.
+
+Modules BTP réels par import CSV/XLSX : achats, cautions et retenues,
+documents (salariés, fournisseurs, sous-traitants, chantiers),
+sous-traitants, échéances administratives, validations internes. Hors
+démonstration, un module sans import affiche « non renseigné » ; la
+démonstration reste étiquetée 🧪 fictive. Le dirigeant agrège les
+modules réels, le centre de notifications priorise factures en retard,
+échéances, documents expirés, dépassements et validations, et les
+filtres transversaux (période, chantier, client, fournisseur, statut,
+catégorie) s'appliquent aux cartes et alertes du dirigeant, qui affiche
+alors explicitement « Vue filtrée » ; le solde et la prévision
+13 semaines restent toujours calculés sur les données complètes, un
+filtre d'affichage ne modifie jamais les prévisions globales (prouvé
+par tests).
+
+Qualité : 158 tests unitaires et d'intégration (`pytest tests/ -q`), `ruff check .`,
+`bandit -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py security.py -ll`
+(0 high, 0 medium), compilation Python vérifiée.
+
+CI : le workflow `.github/workflows/tests.yml` de cette branche décrit
+compilation, Ruff, Bandit et pytest sur `main`, `feature/**` et les
+pull requests. Il n'est pas encore actif sur GitHub : le connecteur de
+publication refuse les fichiers workflow (403). Pour l'activer, créer ou
+remplacer le fichier via l'interface GitHub (Actions ou édition du
+fichier dans le dépôt) avec le contenu exact de cette branche, puis
+vérifier le premier run. Ne pas considérer la CI comme verte tant que
+ce run n'a pas eu lieu.
+
+
+## Indicateurs de gestion BTP
+
+Les marges, écarts budgétaires, restes à payer et avancements des modules
+Chantiers, Achats, Cautions, Documents et Sous-traitants sont des
+**indicateurs de gestion et de pilotage**, calculés depuis vos imports.
+Ce ne sont pas des indicateurs comptables certifiés et ils ne remplacent
+ni la comptabilité ni les situations de travaux validées. Les incohérences
+détectées (trop-perçus, avancement hors 0-100 %, dates incohérentes,
+chantier référencé inconnu) sont signalées avec leur raison, jamais
+corrigées en silence.
