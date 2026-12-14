@@ -145,7 +145,10 @@ def chantiers_a_risque(chantiers=None, chantier_costs=None):
             for _, row in costs.iterrows():
                 motifs = []
                 if row.get("alerte_budget"):
-                    motifs.append(f"dépassement budget {max(row.get('ecart_budget', 0), row.get('ecart_budget_revise', 0)):,.0f} €".replace(",", " "))
+                    _ecarts = [float(row.get(k) or 0) for k in
+                               ("ecart_budget", "ecart_budget_revise")
+                               if row.get(k) is not None and row.get(k) == row.get(k)]
+                    motifs.append(f"dépassement budget {max(_ecarts or [0]):,.0f} €".replace(",", " "))
                 if row.get("marge_reelle_estimee", 0) < 0:
                     motifs.append("marge réelle estimée négative")
                 if motifs:

@@ -22,7 +22,8 @@ def test_achats_import_alertes_et_echeances_fournisseurs():
     assert "non réglée" in row["alerte"] and "dépassée" in row["alerte"]
     assert "Commande non facturée" in analysis.iloc[1]["alerte"]
     due = supplier_due(frame, today=TODAY)
-    assert due == {"total": 5000.0, "en_retard": 5000.0, "sous_30_jours": 0.0, "lignes": 1}
+    assert due == {"total": 5000.0, "en_retard": 5000.0, "sous_30_jours": 0.0,
+                   "non_date": 0.0, "lignes": 1, "lignes_non_datees": 0}
 
 
 def test_import_invalide_rejete_avec_raison():
