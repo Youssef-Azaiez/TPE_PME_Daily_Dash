@@ -19,7 +19,7 @@ from auth import (attempt_state, audit_for_user, authenticate, can, demo_enabled
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
-from btp import (achats_analysis, chantier_fiche, coherence_report,
+from btp import (achats_analysis, btp_quality_report, chantier_fiche, coherence_report,
                  documents_analysis, normalize_btp,
                  sous_traitants_analysis, supplier_due, supplier_schedule)
 from backup import (build_backup, frame_to_records, is_encrypted_backup,
@@ -361,6 +361,11 @@ if chantiers_file is not None:
     try:
         chantiers = preprocess_chantiers(read_table(chantiers_file, "prevision"))
         audit("Import chantiers", f"{chantiers_file.name} · {len(chantiers)} ligne(s)")
+        _rej_ch = chantiers.attrs.get("rejected_rows", [])
+        if _rej_ch:
+            st.warning(f"chantiers : {len(_rej_ch)} ligne(s) rejetée(s), exclues des calculs.")
+            with st.expander("Voir les lignes chantiers rejetées"):
+                st.dataframe(pd.DataFrame(_rej_ch), width="stretch", hide_index=True)
     except Exception as e:  # noqa: BLE001
         st.error(safe_error_message("Import chantiers", e))
         chantiers = None
@@ -1146,7 +1151,13 @@ if tab_ch is not None:
                 _due = supplier_due(btp_data["achats"])
                 if _due:
                     st.metric("Factures fournisseurs non réglées", fmt_eur(_due["total"]),
-                              help=f"Dont {fmt_eur(_due['en_retard'])} en retard d'échéance.")
+                              help=f"Dont {fmt_eur(_due['en_retard'])} en retard d'échéance "
+                                   f"et {fmt_eur(_due.get('non_date', 0))} sans échéance "
+                                   "renseignée (non daté, hors prévision datée).")
+                    if _due.get("non_date"):
+                        st.warning(f"{_due['lignes_non_datees']} facture(s) fournisseur "
+                                   f"sans échéance : {fmt_eur(_due['non_date'])} non datés, "
+                                   "à dater dans le fichier source.")
                 show(_ach)
             elif st.session_state.get("demo"):
                 demo_banner()
@@ -1165,6 +1176,33 @@ if tab_ch is not None:
                 st.info("Sous-traitants non renseignés : importez le fichier Sous-traitants (module BTP).")
             st.caption("Indicateurs de gestion et de pilotage, calculés depuis vos imports : "
                        "ce ne sont pas des indicateurs comptables certifiés.")
+            st.subheader("🧪 Contrôle qualité BTP")
+            _costs_q = None
+            if chantier_costs is not None and not chantier_costs.empty:
+                try:
+                    _costs_q = chantier_cost_control(chantier_costs)
+                except Exception:
+                    _costs_q = None
+            _quality = btp_quality_report(
+                chantiers, btp_data["achats"], btp_data["cautions"],
+                btp_data["sous_traitants"], btp_data["documents"], _costs_q)
+            _resume = _quality["resume"]
+            q1, q2, q3, q4 = st.columns(4)
+            q1.metric("Lignes importées / valides",
+                      f"{_resume['lignes_importees']} / {_resume['lignes_valides']}")
+            q2.metric("Lignes rejetées", _resume["lignes_rejetees"])
+            q3.metric("Montants invalides / négatifs",
+                      f"{_resume['montants_invalides']} / {_resume['montants_negatifs']}")
+            q4.metric("Factures sans échéance",
+                      f"{_resume['factures_sans_echeance']} · "
+                      f"{fmt_eur(_resume['montant_non_date'])}")
+            st.caption(f"Dates invalides : {_resume['dates_invalides']} · "
+                       f"Incohérences entre modules : {_resume['incoherences']}. "
+                       "Aucune ligne n'est corrigée ou supprimée en silence.")
+            if _quality["anomalies"]:
+                with st.expander(f"Voir les anomalies ({len(_quality['anomalies'])})"):
+                    st.dataframe(pd.DataFrame(_quality["anomalies"]),
+                                 width="stretch", hide_index=True)
             for _issue in coherence_report(analysis, btp_data["achats"], btp_data["cautions"],
                                            btp_data["sous_traitants"], btp_data["documents"]):
                 st.warning("Cohérence entre modules : " + _issue)

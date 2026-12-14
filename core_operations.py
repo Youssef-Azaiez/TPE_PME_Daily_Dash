@@ -3,7 +3,7 @@ import math
 import re
 import pandas as pd
 
-from core import normalize, parse_amount
+from core import classify_amount, normalize, parse_amount
 
 CLIENT_COLUMNS = ["raison_sociale", "contact", "email", "telephone", "ville", "delai_paiement_jours", "statut"]
 SUPPLIER_COLUMNS = CLIENT_COLUMNS + ["categorie"]
@@ -108,16 +108,46 @@ def chantier_cost_control(frame):
         budget=("budget", "sum"), engage=("engage", "sum"),
         factures_fournisseurs=("facture", "sum"), paye=("paye", "sum"),
         marche=("marche", "max"))
+    # Budget révisé : absent, valide, illisible et négatif sont distingués.
+    # Absent (colonne ou cellule) = budget initial du poste. Illisible ou
+    # négatif = budget révisé et marge prévisionnelle non calculables (NaN),
+    # jamais transformés en zéro ; valeurs sources tracées dans les attrs.
+    revise_status = {}
     if "budget_revise" in out.columns:
-        out["budget_revise"] = out["budget_revise"].map(parse_amount).fillna(0.0).clip(lower=0)
+        revised, statuses = [], []
+        for _, row in out.iterrows():
+            status, amount = classify_amount(row["budget_revise"])
+            statuses.append(status)
+            if status == "absent":
+                revised.append(float(row["budget"]))
+            elif status == "valide":
+                revised.append(amount)
+            else:
+                revised.append(float("nan"))
+                entry = {"chantier": row["chantier"], "poste": row["poste"],
+                         "colonne": "budget_revise", "valeur": row["budget_revise"]}
+                (invalid_values if status == "illisible"
+                 else negative_values).append(entry)
+        out["_budget_revise"] = revised
+        out["_budget_revise_statut"] = statuses
         grouped = grouped.merge(
-            out.groupby("chantier", as_index=False)["budget_revise"].sum(),
-            on="chantier", how="left")
+            out.groupby("chantier", as_index=False)["_budget_revise"].sum(min_count=1),
+            on="chantier", how="left").rename(
+                columns={"_budget_revise": "budget_revise"})
+        for chantier, group in out.groupby("chantier")["_budget_revise_statut"]:
+            seen = set(group)
+            revise_status[chantier] = (
+                "illisible" if "illisible" in seen else
+                "négatif" if "négatif" in seen else
+                "absent" if seen == {"absent"} else "valide")
     else:
         grouped["budget_revise"] = grouped["budget"]
+        revise_status = {c: "absent" for c in grouped["chantier"]}
+    grouped["statut_budget_revise"] = grouped["chantier"].map(revise_status)
     grouped["cout_reel"] = grouped["factures_fournisseurs"]
     grouped["ecart_budget"] = grouped["engage"] - grouped["budget"]
     grouped["reste_a_payer"] = (grouped["factures_fournisseurs"] - grouped["paye"]).clip(lower=0)
+    grouped["trop_percu"] = (grouped["paye"] - grouped["factures_fournisseurs"]).clip(lower=0)
     grouped["marge_budgetaire_estimee"] = grouped["marche"] - grouped["budget"]
     grouped["marge_previsionnelle"] = grouped["marche"] - grouped["budget_revise"]
     grouped["marge_reelle_estimee"] = grouped["marche"] - grouped["cout_reel"]

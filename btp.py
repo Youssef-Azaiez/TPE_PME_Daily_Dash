@@ -133,6 +133,7 @@ def normalize_btp(frame, module):
         if field not in out.columns:
             out[field] = None
     rejected, keep = [], []
+    counts = {"montants_invalides": 0, "montants_negatifs": 0, "dates_invalides": 0}
     for idx, row in out.iterrows():
         reasons = []
         for field, (_a, kind, req) in schema.items():
@@ -147,14 +148,17 @@ def normalize_btp(frame, module):
             if kind == "amount":
                 parsed = parse_amount(value)
                 if parsed is None or not math.isfinite(float(parsed)):
+                    counts["montants_invalides"] += 1
                     reasons.append(f"{field} illisible : {value!r}")
                 elif float(parsed) < 0:
+                    counts["montants_negatifs"] += 1
                     reasons.append(f"{field} négatif : {value!r}")
                 else:
                     out.at[idx, field] = float(parsed)
             elif kind == "date":
                 parsed = parse_date_fr(value)
                 if pd.isna(parsed):
+                    counts["dates_invalides"] += 1
                     reasons.append(f"{field} invalide : {value!r}")
                 else:
                     out.at[idx, field] = parsed
@@ -180,7 +184,10 @@ def normalize_btp(frame, module):
                 reasons.append("date_expiration antérieure à la date_emission")
         if reasons:
             rejected.append({"ligne": int(idx) + 2 if isinstance(idx, int) else str(idx),
-                             "raison": " ; ".join(reasons)})
+                             "raison": " ; ".join(reasons),
+                             "valeurs_sources": {
+                                 f: (None if row[f] is None or pd.isna(row[f])
+                                     else row[f]) for f in schema}})
         else:
             keep.append(idx)
     result = out.loc[keep, list(schema)].reset_index(drop=True)
@@ -190,6 +197,16 @@ def normalize_btp(frame, module):
         elif kind == "date":
             result[field] = pd.to_datetime(result[field], errors="coerce")
     result.attrs["rejected_rows"] = rejected
+    sans_echeance = 0
+    if module == "achats" and len(result):
+        reste = (result["montant_facture"].fillna(0)
+                 - result["montant_paye"].fillna(0))
+        sans_echeance = int(((reste > 0)
+                             & result["date_echeance"].isna()).sum())
+    result.attrs["quality"] = {
+        "lignes_importees": int(len(frame)), "lignes_valides": int(len(result)),
+        "lignes_rejetees": int(len(rejected)), **counts,
+        "factures_sans_echeance": sans_echeance, "incoherences": 0}
     return result
 
 
@@ -205,7 +222,24 @@ def achats_analysis(achats, today=None):
     for col in ("montant_commande", "montant_livre", "montant_facture", "montant_paye"):
         out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0)
     out["reste_a_payer"] = (out["montant_facture"] - out["montant_paye"]).clip(lower=0).round(2)
+    out["trop_percu"] = (out["montant_paye"] - out["montant_facture"]).clip(lower=0).round(2)
     out["non_facture"] = (out["montant_commande"] - out["montant_facture"]).clip(lower=0).round(2)
+    echeances = pd.to_datetime(out.get("date_echeance"), errors="coerce") \
+        if "date_echeance" in out else pd.Series(pd.NaT, index=out.index)
+    out["sans_echeance"] = (out["reste_a_payer"] > 0) & echeances.isna()
+    out["en_retard"] = (out["reste_a_payer"] > 0) & (echeances < today)
+    out["jours_retard"] = (today - echeances).dt.days.where(out["en_retard"], 0)
+
+    def statut(row):
+        if row["trop_percu"] > 0:
+            return "Réglée au-delà du facturé"
+        if row["montant_facture"] <= 0:
+            return "Non facturée"
+        if row["reste_a_payer"] <= 0:
+            return "Soldée"
+        return "Partiellement réglée" if row["montant_paye"] > 0 else "Non réglée"
+
+    out["statut_paiement"] = out.apply(statut, axis=1)
 
     def alert(row):
         notes = []
@@ -222,9 +256,14 @@ def achats_analysis(achats, today=None):
         cmd, ech = row.get("date_commande"), row.get("date_echeance")
         if pd.notna(cmd) and pd.notna(ech) and pd.Timestamp(ech) < pd.Timestamp(cmd):
             notes.append("Échéance antérieure à la commande")
+        liv = row.get("date_livraison")
+        if pd.notna(cmd) and pd.notna(liv) and pd.Timestamp(liv) < pd.Timestamp(cmd):
+            notes.append("Livraison antérieure à la commande")
         if row["reste_a_payer"] > 0:
             due = row.get("date_echeance")
-            if pd.notna(due) and pd.Timestamp(due) < today:
+            if pd.isna(due):
+                notes.append("Facture fournisseur non réglée, sans échéance renseignée")
+            elif pd.Timestamp(due) < today:
                 notes.append("Facture fournisseur non réglée, échéance dépassée")
             else:
                 notes.append("Facture fournisseur non réglée")
@@ -244,7 +283,8 @@ def supplier_due(achats, today=None, horizon_days=90):
     analysis = achats_analysis(achats, today=today)
     due = analysis[analysis["reste_a_payer"] > 0]
     if not len(due):
-        return {"total": 0.0, "en_retard": 0.0, "sous_30_jours": 0.0, "lignes": 0}
+        return {"total": 0.0, "en_retard": 0.0, "sous_30_jours": 0.0,
+                "non_date": 0.0, "lignes": 0, "lignes_non_datees": 0}
     dates = pd.to_datetime(due["date_echeance"], errors="coerce")
     return {
         "total": round(float(due["reste_a_payer"].sum()), 2),
@@ -252,7 +292,10 @@ def supplier_due(achats, today=None, horizon_days=90):
         "sous_30_jours": round(float(
             due.loc[(dates >= today) & (dates <= today + pd.Timedelta(days=30)),
                     "reste_a_payer"].sum()), 2),
+        # Sans échéance : jamais inventée, jamais perdue, indicateur séparé.
+        "non_date": round(float(due.loc[dates.isna(), "reste_a_payer"].sum()), 2),
         "lignes": int(len(due)),
+        "lignes_non_datees": int(dates.isna().sum()),
     }
 
 
@@ -331,42 +374,174 @@ def supplier_schedule(achats):
         return None
     analysis = achats_analysis(achats)
     due = analysis[analysis["reste_a_payer"] > 0]
+    dates = pd.to_datetime(due["date_echeance"], errors="coerce")
     out = pd.DataFrame({
-        "date": pd.to_datetime(due["date_echeance"], errors="coerce"),
+        "date": dates,
         "amount": due["reste_a_payer"].astype(float),
-    }).dropna(subset=["date"])
-    return out.reset_index(drop=True)
+    }).dropna(subset=["date"]).reset_index(drop=True)
+    # Le non-daté ne peut pas entrer dans une prévision datée sans inventer
+    # une échéance : il est tracé ici et dans supplier_due, jamais perdu.
+    out.attrs["montant_non_date"] = round(
+        float(due.loc[dates.isna(), "reste_a_payer"].sum()), 2)
+    out.attrs["lignes_non_datees"] = int(dates.isna().sum())
+    out.attrs["total_reste_a_payer"] = round(float(due["reste_a_payer"].sum()), 2)
+    return out
+
 
 
 def coherence_report(chantiers=None, achats=None, cautions=None,
                      sous_traitants=None, documents=None):
-    """Incohérences entre modules : références chantier inconnues.
+    """Incohérences entre modules, signalées avec raison, jamais corrigées.
 
-    Signale avec raison, ne corrige rien. Liste vide si tout est cohérent
-    ou si la liste des chantiers n'est pas renseignée.
+    Références chantier inconnues, doublons potentiels, dates incohérentes
+    et montants incompatibles. Aucune ligne n'est supprimée ni fusionnée.
     """
     issues = []
-    if chantiers is None or not len(chantiers) or "chantier" not in chantiers:
-        return issues
-    known = {normalize(str(c)) for c in chantiers["chantier"].dropna() if str(c).strip()}
-    if not known:
-        return issues
-    for module, frame in (("achats", achats), ("cautions", cautions),
-                          ("sous_traitants", sous_traitants)):
-        if frame is None or not len(frame) or "chantier" not in frame:
-            continue
-        for ref in sorted({str(c).strip() for c in frame["chantier"].dropna()
-                           if str(c).strip()}):
-            if normalize(ref) not in known:
-                issues.append(f"{module} : chantier référencé inconnu « {ref} »")
+    known = set()
+    if chantiers is not None and len(chantiers) and "chantier" in chantiers:
+        known = {normalize(str(c)) for c in chantiers["chantier"].dropna()
+                 if str(c).strip()}
+        names = [normalize(str(c)) for c in chantiers["chantier"].dropna()
+                 if str(c).strip()]
+        for name in sorted({n for n in names if names.count(n) > 1}):
+            issues.append(f"chantiers : doublon potentiel « {name} »")
+    if known:
+        for module, frame in (("achats", achats), ("cautions", cautions),
+                              ("sous_traitants", sous_traitants)):
+            if frame is None or not len(frame) or "chantier" not in frame:
+                continue
+            for ref in sorted({str(c).strip() for c in frame["chantier"].dropna()
+                               if str(c).strip()}):
+                if normalize(ref) not in known:
+                    issues.append(f"{module} : chantier référencé inconnu « {ref} »")
+        if documents is not None and len(documents):
+            for _, doc in documents.iterrows():
+                if normalize(str(doc.get("type_entite", ""))) == "chantier" \
+                        and normalize(str(doc.get("entite", ""))) not in known:
+                    issues.append("documents : chantier référencé inconnu "
+                                  f"« {doc.get('entite')} »")
+    if achats is not None and len(achats):
+        seen = {}
+        for _, row in achats.iterrows():
+            ref = str(row.get("reference") or "").strip()
+            if ref:
+                key = (normalize(str(row.get("fournisseur", ""))), normalize(ref))
+                if key in seen:
+                    issues.append("achats : doublon potentiel "
+                                  f"« {row.get('fournisseur')} / {ref} »")
+                seen[key] = True
+            cmd = row.get("montant_commande") or 0
+            fac = row.get("montant_facture") or 0
+            paye = row.get("montant_paye") or 0
+            label = ref or str(row.get("fournisseur", ""))
+            if cmd > 0 and fac > cmd:
+                issues.append(f"achats : facturé supérieur au commandé « {label} »")
+            if paye > fac:
+                issues.append(f"achats : payé supérieur au facturé « {label} »")
+            for debut, fin, texte in (
+                    ("date_commande", "date_echeance", "échéance antérieure à la commande"),
+                    ("date_commande", "date_livraison", "livraison antérieure à la commande")):
+                a, b = row.get(debut), row.get(fin)
+                if pd.notna(a) and pd.notna(b) and pd.Timestamp(b) < pd.Timestamp(a):
+                    issues.append(f"achats : {texte} « {label} »")
+    if sous_traitants is not None and len(sous_traitants):
+        seen = set()
+        for _, row in sous_traitants.iterrows():
+            key = (normalize(str(row.get("raison_sociale", ""))),
+                   normalize(str(row.get("chantier", ""))))
+            if key in seen and key[0]:
+                issues.append("sous_traitants : doublon potentiel "
+                              f"« {row.get('raison_sociale')} »")
+            seen.add(key)
+            if (row.get("montant_paye") or 0) > (row.get("montant_facture") or 0):
+                issues.append("sous_traitants : payé supérieur au facturé "
+                              f"« {row.get('raison_sociale')} »")
+    if cautions is not None and len(cautions):
+        for _, row in cautions.iterrows():
+            if (row.get("montant") or 0) <= 0:
+                issues.append("cautions : montant nul ou négatif "
+                              f"« {row.get('chantier')} »")
+            em, ech = row.get("date_emission"), row.get("echeance")
+            if pd.notna(em) and pd.notna(ech) and pd.Timestamp(ech) < pd.Timestamp(em):
+                issues.append("cautions : échéance antérieure à l'émission "
+                              f"« {row.get('chantier')} »")
     if documents is not None and len(documents):
+        seen = set()
         for _, doc in documents.iterrows():
-            if normalize(str(doc.get("type_entite", ""))) == "chantier" \
-                    and normalize(str(doc.get("entite", ""))) not in known:
-                issues.append("documents : chantier référencé inconnu "
-                              f"« {doc.get('entite')} »")
+            key = (normalize(str(doc.get("entite", ""))),
+                   normalize(str(doc.get("type_entite", ""))),
+                   normalize(str(doc.get("document", ""))))
+            if key in seen and key[0]:
+                issues.append("documents : doublon potentiel "
+                              f"« {doc.get('entite')} / {doc.get('document')} »")
+            seen.add(key)
+            em, exp = doc.get("date_emission"), doc.get("date_expiration")
+            if pd.notna(em) and pd.notna(exp) and pd.Timestamp(exp) < pd.Timestamp(em):
+                issues.append("documents : expiration antérieure à l'émission "
+                              f"« {doc.get('entite')} / {doc.get('document')} »")
     return sorted(set(issues))
 
+
+def btp_quality_report(chantiers=None, achats=None, cautions=None,
+                       sous_traitants=None, documents=None, costs=None):
+    """Résumé de contrôle qualité BTP, consultable dans l'interface.
+
+    Agrège les compteurs d'import (``attrs['quality']``), les lignes
+    rejetées et anomalies tracées, les factures fournisseurs sans échéance
+    et les incohérences entre modules. Ne corrige et ne supprime rien.
+    """
+    summary = {"lignes_importees": 0, "lignes_valides": 0, "lignes_rejetees": 0,
+               "montants_invalides": 0, "montants_negatifs": 0,
+               "dates_invalides": 0, "factures_sans_echeance": 0,
+               "montant_non_date": 0.0, "incoherences": 0}
+    anomalies = []
+    frames = (("chantiers", chantiers), ("achats", achats),
+              ("cautions", cautions), ("sous_traitants", sous_traitants),
+              ("documents", documents))
+    for module, frame in frames:
+        if frame is None:
+            continue
+        quality = frame.attrs.get("quality", {}) if hasattr(frame, "attrs") else {}
+        for key in summary:
+            if key in quality and key != "montant_non_date":
+                summary[key] += int(quality[key] or 0)
+        if not quality:
+            summary["lignes_importees"] += int(len(frame))
+            summary["lignes_valides"] += int(len(frame))
+        for rejected in frame.attrs.get("rejected_rows", []):
+            anomalies.append({"module": module, "ligne": rejected.get("ligne"),
+                              "reference": rejected.get("chantier", ""),
+                              "anomalie": rejected.get("raison", ""),
+                              "valeurs_sources": str(
+                                  rejected.get("valeurs_sources", ""))})
+        for anomaly in frame.attrs.get("anomalies", []):
+            anomalies.append({"module": module, "ligne": anomaly.get("ligne"),
+                              "reference": anomaly.get("chantier", ""),
+                              "anomalie": anomaly.get("anomalie", ""),
+                              "valeurs_sources": str(anomaly.get("valeur_source", ""))})
+    if costs is not None and hasattr(costs, "attrs"):
+        for kind in ("invalid_values", "negative_values"):
+            for entry in costs.attrs.get(kind, []):
+                summary["montants_invalides" if kind == "invalid_values"
+                        else "montants_negatifs"] += 1
+                anomalies.append({"module": "couts_chantiers", "ligne": "",
+                                  "reference": entry.get("chantier", ""),
+                                  "anomalie": f"{entry.get('colonne')} "
+                                              f"{'illisible' if kind == 'invalid_values' else 'négatif'}",
+                                  "valeurs_sources": str(entry.get("valeur", ""))})
+    if achats is not None and len(achats):
+        due = supplier_due(achats)
+        if due:
+            summary["factures_sans_echeance"] = max(
+                summary["factures_sans_echeance"], due["lignes_non_datees"])
+            summary["montant_non_date"] = due["non_date"]
+    issues = coherence_report(chantiers, achats, cautions, sous_traitants,
+                              documents)
+    for issue in issues:
+        anomalies.append({"module": "cohérence", "ligne": "", "reference": "",
+                          "anomalie": issue, "valeurs_sources": ""})
+    summary["incoherences"] += len(issues)
+    return {"resume": summary, "anomalies": anomalies}
 
 def chantier_fiche(nom, chantiers=None, costs=None, achats=None,
                    cautions=None, documents=None):

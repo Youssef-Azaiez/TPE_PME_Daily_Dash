@@ -92,55 +92,121 @@ def _find_column(df: pd.DataFrame, aliases: list[str]) -> str | None:
 
 
 
+
+def _valid_thousands_groups(groups):
+    """Groupes de milliers : premier de 1 à 3 chiffres, suivants de 3."""
+    return bool(groups) and all(g.isdigit() for g in groups) \
+        and 1 <= len(groups[0]) <= 3 and all(len(g) == 3 for g in groups[1:])
+
+
 def parse_amount(value):
-    """Convertit les montants FR/EN en nombre sans confondre séparateurs."""
+    """Convertit un montant FR/EN en nombre, sans deviner les formats ambigus.
+
+    Acceptés : ``1 200,50 €``, ``1.200,50``, ``1200,50``, ``1,200.50``,
+    ``1 200``, ``-250,00 €``, ``(250,00 €)`` (parenthèses comptables),
+    espaces insécables et symboles monétaires. Un séparateur unique suivi
+    d'exactement trois chiffres (``1,234`` / ``1.234``) est ambigu entre
+    milliers et décimales : il est refusé (NaN) plutôt qu'interprété.
+    Booléens, valeurs non finies et formats invalides donnent NaN.
+    """
     if value is None or isinstance(value, bool):
-        return float("nan")
-    if pd.isna(value):
         return float("nan")
     if isinstance(value, (int, float)):
         return float(value) if math.isfinite(value) else float("nan")
-    raw = str(value).strip().replace("\u202f", "").replace("\u00a0", "").replace(" ", "")
+    try:
+        if pd.isna(value):
+            return float("nan")
+    except (TypeError, ValueError):
+        return float("nan")
+    raw = str(value).strip().translate({0x2212: "-", 0x2013: "-", 0x2014: "-"})
     if not raw:
         return float("nan")
-    # Normalize Unicode minus and typographic dashes before parsing.
-    raw = raw.translate({0x2212: "-", 0x2013: "-", 0x2014: "-"})
-    negative = raw.startswith("(") and raw.endswith(")")
-    if raw.endswith("-") and not raw.startswith("-"):
-        negative, raw = True, raw[:-1]
-    raw = raw.strip("()").replace("€", "").replace("$", "").replace("£", "").replace("'", "")
-    if "," in raw and "." in raw:
-        if raw.rfind(",") > raw.rfind("."):
-            raw = raw.replace(".", "").replace(",", ".")
-        else:
-            raw = raw.replace(",", "")
-    elif "," in raw:
-        tail = raw.rsplit(",", 1)[-1]
-        # Avec un seul séparateur et trois chiffres après, on privilégie
-        # le séparateur de milliers (ex. 1,234 -> 1234).
-        raw = raw.replace(",", "." if len(tail) in (1, 2) else "")
-    elif "." in raw:
-        if raw.count(".") > 1:
-            parts = raw.split(".")
-            # Plusieurs groupes de trois chiffres correspondent aux milliers.
-            if all(len(part) == 3 for part in parts[1:]):
-                raw = "".join(parts)
-            else:
-                raw = "".join(parts[:-1]) + "." + parts[-1]
-        else:
-            tail = raw.rsplit(".", 1)[-1]
-            # Même règle pour le format anglophone (ex. 1.234 -> 1234).
-            raw = raw.replace(".", "" if len(tail) == 3 else ".")
-    if raw.strip("-+").lower() in ("inf", "infinity", "nan", "none", "nat"):
+    negative = False
+    if raw.startswith("(") and raw.endswith(")"):
+        negative, raw = True, raw[1:-1].strip()
+    elif "(" in raw or ")" in raw:
         return float("nan")
+    if raw.endswith("-") and not raw.startswith("-"):
+        negative, raw = True, raw[:-1].strip()
+    # Symbole monétaire en tête ou en queue, une seule fois.
+    raw = re.sub(r"^(?:€|\$|£|EUR|USD|GBP)\s*", "", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\s*(?:€|\$|£|EUR|USD|GBP)$", "", raw, flags=re.IGNORECASE).strip()
+    if raw.endswith("-") and not raw.startswith("-"):
+        negative, raw = True, raw[:-1].strip()
+    if raw[:1] in "+-":
+        negative = negative or raw[0] == "-"
+        raw = raw[1:].strip()
+    if not raw or any(c.isalpha() for c in raw) or "+" in raw or "-" in raw:
+        return float("nan")
+    # Espaces (classiques, insécables, fines) : uniquement en groupes de
+    # milliers valides, sinon le format est refusé, pas recollé en silence.
+    if re.search(r"[\s\u00a0\u202f\u2009']", raw):
+        groups = re.split(r"[\s\u00a0\u202f\u2009']+", raw)
+        if len(groups) < 2 or not _valid_thousands_groups(
+                [re.split(r"[.,]", g)[0] if i == len(groups) - 1 else g
+                 for i, g in enumerate(groups)]):
+            return float("nan")
+        if any(re.search(r"[.,]", g) for g in groups[:-1]):
+            return float("nan")
+        raw = "".join(groups)
+    if not re.fullmatch(r"[0-9]+(?:[.,][0-9]+)*", raw):
+        return float("nan")
+    if "," in raw and "." in raw:
+        decimal = "," if raw.rfind(",") > raw.rfind(".") else "."
+        thousands = "." if decimal == "," else ","
+        integer, _, fraction = raw.rpartition(decimal)
+        if thousands in fraction or not _valid_thousands_groups(integer.split(thousands)):
+            return float("nan")
+        number = integer.replace(thousands, "") + "." + fraction
+    elif "," in raw or "." in raw:
+        sep = "," if "," in raw else "."
+        parts = raw.split(sep)
+        if len(parts) > 2:
+            if not _valid_thousands_groups(parts):
+                return float("nan")
+            number = "".join(parts)
+        elif len(parts[1]) == 3 and 1 <= len(parts[0]) <= 3 and parts[0] != "0":
+            return float("nan")  # ambigu : milliers ou décimales ?
+        else:
+            number = parts[0] + "." + parts[1]
+    else:
+        number = raw
     try:
-        amount = float(raw)
+        amount = float(number)
     except ValueError:
         return float("nan")
     if not math.isfinite(amount):
         return float("nan")
     return -amount if negative else amount
 
+
+def classify_amount(value):
+    """Classe une cellule montant : absent, valide, illisible ou négatif.
+
+    Retourne ``(statut, montant)`` ; le montant vaut NaN si absent/illisible.
+    Permet de distinguer un budget absent d'un budget illisible au lieu de
+    transformer les deux en zéro.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "absent", float("nan")
+    try:
+        if not isinstance(value, str) and pd.isna(value):
+            return "absent", float("nan")
+    except (TypeError, ValueError):
+        pass
+    amount = parse_amount(value)
+    if math.isnan(amount):
+        return "illisible", amount
+    return ("négatif" if amount < 0 else "valide"), amount
+
+
+def parse_percent(value):
+    """Pourcentage d'avancement : ``55``, ``55 %``, ``55,5 %`` -> 55.0/55.5."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text.endswith("%"):
+            return parse_amount(text[:-1].strip())
+    return parse_amount(value)
 
 def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
     df = df.copy()
@@ -1390,29 +1456,122 @@ CHANTIER_ALIASES = {
 }
 
 
+
 def preprocess_chantiers(df: pd.DataFrame) -> pd.DataFrame:
+    """Import chantiers validé : aucun montant invalide transformé en zéro.
+
+    Montants via ``parse_amount``, avancement via ``parse_percent``.
+    Lignes rejetées (chantier absent, marché absent/illisible, montant ou
+    date illisible) exclues des calculs et tracées dans
+    ``attrs['rejected_rows']`` avec ligne, raison et valeurs sources.
+    Montants négatifs, avancement hors 0-100 et dates incohérentes :
+    ligne conservée, anomalie tracée dans ``attrs['anomalies']`` et
+    signalée par ``chantier_analysis``. Résumé dans ``attrs['quality']``.
+    """
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
     mapping = {}
     for target, aliases in CHANTIER_ALIASES.items():
         col = _find_column(df, aliases)
-        if col is not None:
+        if col is not None and col not in mapping:
             mapping[col] = target
     for required in ("chantier", "marche"):
         if required not in mapping.values():
             raise KeyError(f"Colonne chantier introuvable : {required}")
+    present = set(mapping.values())
     df = df.rename(columns=mapping)
-    for col in CHANTIER_ALIASES:
-        if col not in df.columns:
-            df[col] = 0 if col not in ("chantier", "client", "reference", "adresse",
-                                       "responsable", "statut", "date_debut", "date_fin_prevue") else ""
+    text_fields = ("chantier", "client", "reference", "adresse", "responsable", "statut")
+    amount_fields = ("marche", "avenants", "facture", "encaisse", "retenue")
+    rejected, anomalies, rows = [], [], []
+    counts = {"montants_invalides": 0, "montants_negatifs": 0, "dates_invalides": 0,
+              "montants_absents": 0}
+    for idx, raw_row in df.iterrows():
+        line = int(idx) + 2 if isinstance(idx, int) else str(idx)
+        source = {str(k): (None if pd.isna(v) else v) for k, v in raw_row.items()
+                  if k in CHANTIER_ALIASES}
+        row, reasons = {}, []
+        for field in text_fields:
+            value = raw_row.get(field)
+            row[field] = "" if value is None or pd.isna(value) else str(value).strip()
+        if not row["chantier"]:
+            reasons.append("chantier manquant")
+        for field in amount_fields:
+            if field not in present:
+                row[field] = 0.0
+                continue
+            status, amount = classify_amount(raw_row.get(field))
+            if status == "illisible":
+                counts["montants_invalides"] += 1
+                reasons.append(f"{field} illisible : {raw_row.get(field)!r}")
+                row[field] = float("nan")
+            elif status == "absent":
+                if field == "marche":
+                    reasons.append("marche manquant")
+                row[field] = 0.0
+                counts["montants_absents"] += 1
+            else:
+                row[field] = amount
+                if status == "négatif":
+                    counts["montants_negatifs"] += 1
+                    anomalies.append({"ligne": line, "chantier": row["chantier"],
+                                      "champ": field, "valeur_source": raw_row.get(field),
+                                      "anomalie": "montant négatif, conservé tel quel"})
+        if "avancement" in present:
+            status, avancement = classify_amount(
+                str(raw_row.get("avancement")).strip().rstrip("%").strip()
+                if isinstance(raw_row.get("avancement"), str)
+                else raw_row.get("avancement"))
+            if status == "illisible":
+                counts["montants_invalides"] += 1
+                reasons.append(f"avancement illisible : {raw_row.get('avancement')!r}")
+                row["avancement"] = float("nan")
+            elif status == "absent":
+                row["avancement"] = 0.0
+                counts["montants_absents"] += 1
+            else:
+                row["avancement"] = avancement
+                if not 0 <= avancement <= 100:
+                    anomalies.append({"ligne": line, "chantier": row["chantier"],
+                                      "champ": "avancement",
+                                      "valeur_source": raw_row.get("avancement"),
+                                      "anomalie": f"avancement hors 0-100 % : {avancement}"})
+        else:
+            row["avancement"] = 0.0
+        for field in ("date_debut", "date_fin_prevue"):
+            value = raw_row.get(field) if field in present else None
+            if value is None or pd.isna(value) or str(value).strip() == "":
+                row[field] = pd.NaT
+                continue
+            parsed = parse_date_fr(value)
+            if pd.isna(parsed):
+                counts["dates_invalides"] += 1
+                reasons.append(f"{field} invalide : {value!r}")
+            row[field] = parsed
+        debut, fin = row["date_debut"], row["date_fin_prevue"]
+        if pd.notna(debut) and pd.notna(fin) and fin < debut:
+            anomalies.append({"ligne": line, "chantier": row["chantier"],
+                              "champ": "date_fin_prevue",
+                              "valeur_source": raw_row.get("date_fin_prevue"),
+                              "anomalie": "fin prévisionnelle antérieure au démarrage"})
+        if reasons:
+            rejected.append({"ligne": line, "chantier": row["chantier"],
+                             "raison": " ; ".join(reasons),
+                             "valeurs_sources": source})
+        else:
+            rows.append(row)
+    out = pd.DataFrame(rows, columns=list(CHANTIER_ALIASES))
+    for col in amount_fields + ("avancement",):
+        out[col] = pd.to_numeric(out[col], errors="coerce")
     for col in ("date_debut", "date_fin_prevue"):
-        df[col] = df[col].map(lambda v: parse_date_fr(v) if str(v).strip() else pd.NaT)
-    for col in ("marche", "avenants", "facture", "encaisse", "retenue", "avancement"):
-        df[col] = pd.to_numeric(df[col].astype(str).str.replace(" ", "").str.replace(",", ".")
-                                .str.replace("%", ""), errors="coerce").fillna(0)
-    return df[list(CHANTIER_ALIASES)].reset_index(drop=True)
-
+        out[col] = pd.to_datetime(out[col], errors="coerce")
+    out.attrs["rejected_rows"] = rejected
+    out.attrs["anomalies"] = anomalies
+    out.attrs["quality"] = {
+        "lignes_importees": int(len(df)), "lignes_valides": int(len(out)),
+        "lignes_rejetees": int(len(rejected)), **counts,
+        "factures_sans_echeance": 0, "incoherences": int(len(anomalies)),
+    }
+    return out.reset_index(drop=True)
 
 def chantier_analysis(df: pd.DataFrame) -> pd.DataFrame:
     """Trésorerie par chantier : reste à facturer, reste à encaisser, retenues."""
