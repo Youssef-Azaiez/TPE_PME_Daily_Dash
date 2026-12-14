@@ -86,7 +86,7 @@ utilisateur.
 - `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
 - `backup.py` — sauvegarde et restauration locales JSON v2 avec SHA-256, chiffrement par mot de passe optionnel.
 - `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
-- `tests/` — 102 tests unitaires.
+- `tests/` — 148 tests unitaires.
 
 ## Lancer en local
 
@@ -178,7 +178,7 @@ modules réels, le centre de notifications priorise factures en retard,
 filtres transversaux (période, chantier, client, fournisseur, statut,
 catégorie) s'appliquent au dirigeant et aux notifications.
 
-Qualité : 102 tests unitaires (`pytest tests/ -q`), `ruff check .`,
+Qualité : 148 tests unitaires (`pytest tests/ -q`), `ruff check .`,
 `bandit -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py security.py -ll`
 (0 high, 0 medium), compilation Python vérifiée.
 
@@ -190,3 +190,15 @@ remplacer le fichier via l'interface GitHub (Actions ou édition du
 fichier dans le dépôt) avec le contenu exact de cette branche, puis
 vérifier le premier run. Ne pas considérer la CI comme verte tant que
 ce run n'a pas eu lieu.
+
+
+## Indicateurs de gestion BTP
+
+Les marges, écarts budgétaires, restes à payer et avancements des modules
+Chantiers, Achats, Cautions, Documents et Sous-traitants sont des
+**indicateurs de gestion et de pilotage**, calculés depuis vos imports.
+Ce ne sont pas des indicateurs comptables certifiés et ils ne remplacent
+ni la comptabilité ni les situations de travaux validées. Les incohérences
+détectées (trop-perçus, avancement hors 0-100 %, dates incohérentes,
+chantier référencé inconnu) sont signalées avec leur raison, jamais
+corrigées en silence.

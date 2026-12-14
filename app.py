@@ -19,7 +19,8 @@ from auth import (audit_for_user, authenticate, can, demo_enabled, is_locked,
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
-from btp import (achats_analysis, documents_analysis, normalize_btp,
+from btp import (achats_analysis, chantier_fiche, coherence_report,
+                 documents_analysis, normalize_btp,
                  sous_traitants_analysis, supplier_due, supplier_schedule)
 from backup import (build_backup, frame_to_records, is_encrypted_backup,
                     read_backup, restore_datasets)
@@ -1055,9 +1056,24 @@ if tab_ch is not None:
                 show(document_completeness(DEMO_SOUS_TRAITANTS, SOUS_TRAITANT_DOCS))
             else:
                 st.info("Sous-traitants non renseignés : importez le fichier Sous-traitants (module BTP).")
+            st.caption("Indicateurs de gestion et de pilotage, calculés depuis vos imports : "
+                       "ce ne sont pas des indicateurs comptables certifiés.")
+            for _issue in coherence_report(analysis, btp_data["achats"], btp_data["cautions"],
+                                           btp_data["sous_traitants"], btp_data["documents"]):
+                st.warning("Cohérence entre modules : " + _issue)
             _sel = st.selectbox("Consulter un chantier", list(analysis["chantier"]), key="chantier_detail")
-            _row = analysis[analysis["chantier"] == _sel].iloc[0]
-            st.write({k: _row[k] for k in analysis.columns if pd.notna(_row[k]) and str(_row[k]) != ""})
+            _costs = None
+            if chantier_costs is not None and not chantier_costs.empty:
+                try:
+                    _costs = chantier_cost_control(chantier_costs)
+                except Exception:
+                    _costs = None
+            _fiche = chantier_fiche(_sel, analysis, _costs, btp_data["achats"],
+                                    btp_data["cautions"], btp_data["documents"])
+            st.write({k: ("Non renseigné" if v is None else v)
+                      for k, v in _fiche.items() if v not in ([], "")})
+            if _fiche["incoherences"]:
+                st.warning("Incohérences du chantier : " + " ; ".join(_fiche["incoherences"]))
             show(analysis.rename(columns={"facture": "facture_ch"})[["chantier", "tresorerie_bloquee",
                  "reste_a_facturer", "reste_a_encaisser", "client", "marche", "facture_ch",
                  "encaisse", "retenue", "avancement", "pct_facture"]])

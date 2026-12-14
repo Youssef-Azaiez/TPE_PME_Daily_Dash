@@ -1063,6 +1063,14 @@ def collection_plan(invoices: pd.DataFrame, today=None) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values("montant_du", ascending=False).reset_index(drop=True)
 
 
+def parse_date_fr(value):
+    """Date ISO (AAAA-MM-JJ) jamais inversée, sinon format français jour/mois."""
+    text = str(value).strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}", text):
+        return pd.to_datetime(text, errors="coerce", format="ISO8601")
+    return pd.to_datetime(text, errors="coerce", dayfirst=True, format="mixed")
+
+
 CHANTIER_ALIASES = {
     "reference": ["reference", "ref", "code chantier", "numero"],
     "chantier": ["chantier", "affaire", "projet", "nom du chantier"],
@@ -1098,7 +1106,7 @@ def preprocess_chantiers(df: pd.DataFrame) -> pd.DataFrame:
             df[col] = 0 if col not in ("chantier", "client", "reference", "adresse",
                                        "responsable", "statut", "date_debut", "date_fin_prevue") else ""
     for col in ("date_debut", "date_fin_prevue"):
-        df[col] = pd.to_datetime(df[col], errors="coerce", dayfirst=True)
+        df[col] = df[col].map(lambda v: parse_date_fr(v) if str(v).strip() else pd.NaT)
     for col in ("marche", "avenants", "facture", "encaisse", "retenue", "avancement"):
         df[col] = pd.to_numeric(df[col].astype(str).str.replace(" ", "").str.replace(",", ".")
                                 .str.replace("%", ""), errors="coerce").fillna(0)
@@ -1115,6 +1123,27 @@ def chantier_analysis(df: pd.DataFrame) -> pd.DataFrame:
     out["reste_a_encaisser"] = (out["facture"] - out["encaisse"]).round(2)
     out["tresorerie_bloquee"] = (out["reste_a_encaisser"] + out["retenue"]).round(2)
     out["pct_facture"] = (out["facture"].div(out["marche_total"].where(out["marche_total"] != 0)) * 100).round(1).fillna(0)
+
+    def _incoherences(row):
+        notes = []
+        if row["marche"] < 0 or row.get("avenants", 0) < 0:
+            notes.append("Marché ou avenants négatifs")
+        if not 0 <= row["avancement"] <= 100:
+            notes.append(f"Avancement hors 0-100 % : {row['avancement']}")
+        debut, fin = row.get("date_debut"), row.get("date_fin_prevue")
+        if pd.notna(debut) and pd.notna(fin) and pd.Timestamp(fin) < pd.Timestamp(debut):
+            notes.append("Fin prévisionnelle antérieure au démarrage")
+        if row["encaisse"] > row["facture"]:
+            notes.append("Encaissé supérieur au facturé")
+        if row["marche_total"] > 0 and row["facture"] > row["marche_total"]:
+            notes.append("Facturé supérieur au marché total")
+        if row["retenue"] < 0:
+            notes.append("Retenue de garantie négative")
+        elif row["facture"] > 0 and row["retenue"] > row["facture"]:
+            notes.append("Retenue supérieure au facturé")
+        return notes
+
+    out["incoherences"] = out.apply(_incoherences, axis=1)
     return out.sort_values("tresorerie_bloquee", ascending=False).reset_index(drop=True)
 
 

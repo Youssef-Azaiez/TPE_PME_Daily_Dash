@@ -11,7 +11,7 @@ import unicodedata
 
 import pandas as pd
 
-from core import normalize, parse_amount
+from core import normalize, parse_amount, parse_date_fr
 
 
 def _slug(text):
@@ -31,6 +31,7 @@ SCHEMAS = {
         "montant_facture": (["montant_facture", "facture", "facture_fournisseur"], "amount", False),
         "montant_paye": (["montant_paye", "paye", "regle"], "amount", False),
         "date_commande": (["date_commande"], "date", False),
+        "date_livraison": (["date_livraison", "livraison"], "date", False),
         "date_echeance": (["date_echeance", "echeance"], "date", False),
         "statut": (["statut"], "text", False),
     },
@@ -47,6 +48,7 @@ SCHEMAS = {
         "type_entite": (["type_entite", "categorie", "type"], "text", True),
         "document": (["document", "piece", "justificatif"], "text", True),
         "present": (["present", "fourni", "valide"], "bool", False),
+        "date_emission": (["date_emission", "emission", "date_delivrance"], "date", False),
         "date_expiration": (["date_expiration", "expiration", "echeance"], "date", False),
     },
     "sous_traitants": {
@@ -151,7 +153,7 @@ def normalize_btp(frame, module):
                 else:
                     out.at[idx, field] = float(parsed)
             elif kind == "date":
-                parsed = pd.to_datetime(value, errors="coerce", dayfirst=True)
+                parsed = parse_date_fr(value)
                 if pd.isna(parsed):
                     reasons.append(f"{field} invalide : {value!r}")
                 else:
@@ -164,6 +166,18 @@ def normalize_btp(frame, module):
                     out.at[idx, field] = parsed
             else:
                 out.at[idx, field] = str(value).strip()
+        # Cohérence des dates : rejet motivé, jamais correction silencieuse.
+        def _d(field):
+            value = out.at[idx, field] if field in out.columns else None
+            return pd.Timestamp(value) if value is not None and pd.notna(value) else None
+        if module == "cautions":
+            em, ech = _d("date_emission"), _d("echeance")
+            if em is not None and ech is not None and ech < em:
+                reasons.append("echeance antérieure à la date_emission")
+        if module == "documents":
+            em, exp = _d("date_emission"), _d("date_expiration")
+            if em is not None and exp is not None and exp < em:
+                reasons.append("date_expiration antérieure à la date_emission")
         if reasons:
             rejected.append({"ligne": int(idx) + 2 if isinstance(idx, int) else str(idx),
                              "raison": " ; ".join(reasons)})
@@ -195,6 +209,19 @@ def achats_analysis(achats, today=None):
 
     def alert(row):
         notes = []
+        if row["montant_paye"] > row["montant_facture"] > 0 or (
+                row["montant_paye"] > 0 and row["montant_facture"] == 0):
+            notes.append(f"Trop-perçu fournisseur : payé {row['montant_paye']:.2f} "
+                         f"pour {row['montant_facture']:.2f} facturés")
+        if row["montant_commande"] > 0 and row["montant_livre"] > row["montant_commande"]:
+            notes.append("Livré supérieur au commandé")
+        if row["montant_commande"] > 0 and row["montant_facture"] > row["montant_commande"]:
+            notes.append("Facturé supérieur au commandé")
+        if row["montant_livre"] > row["montant_facture"]:
+            notes.append("Livraison non facturée")
+        cmd, ech = row.get("date_commande"), row.get("date_echeance")
+        if pd.notna(cmd) and pd.notna(ech) and pd.Timestamp(ech) < pd.Timestamp(cmd):
+            notes.append("Échéance antérieure à la commande")
         if row["reste_a_payer"] > 0:
             due = row.get("date_echeance")
             if pd.notna(due) and pd.Timestamp(due) < today:
@@ -276,6 +303,14 @@ def sous_traitants_analysis(sous_traitants):
     for col in ("montant_engage", "montant_facture", "montant_paye"):
         out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0)
     out["reste_a_payer"] = (out["montant_facture"] - out["montant_paye"]).clip(lower=0).round(2)
+    def _st_alert(row):
+        notes = []
+        if row["montant_paye"] > row["montant_facture"]:
+            notes.append("Trop-perçu : payé supérieur au facturé")
+        if row["montant_engage"] > 0 and row["montant_facture"] > row["montant_engage"]:
+            notes.append("Facturé supérieur à l'engagé")
+        return " ; ".join(notes)
+    out["alerte"] = out.apply(_st_alert, axis=1)
     out["documents_manquants"] = out.apply(
         lambda r: ", ".join(d for d in ST_DOCS if r.get(d) is not True) or "Dossier complet",
         axis=1)
@@ -301,3 +336,101 @@ def supplier_schedule(achats):
         "amount": due["reste_a_payer"].astype(float),
     }).dropna(subset=["date"])
     return out.reset_index(drop=True)
+
+
+def coherence_report(chantiers=None, achats=None, cautions=None,
+                     sous_traitants=None, documents=None):
+    """Incohérences entre modules : références chantier inconnues.
+
+    Signale avec raison, ne corrige rien. Liste vide si tout est cohérent
+    ou si la liste des chantiers n'est pas renseignée.
+    """
+    issues = []
+    if chantiers is None or not len(chantiers) or "chantier" not in chantiers:
+        return issues
+    known = {normalize(str(c)) for c in chantiers["chantier"].dropna() if str(c).strip()}
+    if not known:
+        return issues
+    for module, frame in (("achats", achats), ("cautions", cautions),
+                          ("sous_traitants", sous_traitants)):
+        if frame is None or not len(frame) or "chantier" not in frame:
+            continue
+        for ref in sorted({str(c).strip() for c in frame["chantier"].dropna()
+                           if str(c).strip()}):
+            if normalize(ref) not in known:
+                issues.append(f"{module} : chantier référencé inconnu « {ref} »")
+    if documents is not None and len(documents):
+        for _, doc in documents.iterrows():
+            if normalize(str(doc.get("type_entite", ""))) == "chantier" \
+                    and normalize(str(doc.get("entite", ""))) not in known:
+                issues.append("documents : chantier référencé inconnu "
+                              f"« {doc.get('entite')} »")
+    return sorted(set(issues))
+
+
+def chantier_fiche(nom, chantiers=None, costs=None, achats=None,
+                   cautions=None, documents=None):
+    """Fiche complète d'un chantier, agrégée depuis les modules réels.
+
+    Indicateurs de gestion (pilotage), pas des indicateurs comptables
+    certifiés. Les valeurs absentes restent None (« non renseigné »).
+    """
+    fiche = {"chantier": nom, "client": None, "adresse": None,
+             "responsable": None, "reference": None, "statut": None,
+             "date_debut": None, "date_fin_prevue": None,
+             "marche_total": None, "facture": None, "encaisse": None,
+             "retenue": None, "avancement": None, "reste_a_facturer": None,
+             "reste_a_encaisser": None, "budget": None, "engage": None,
+             "reste_a_payer_fournisseurs": None, "marge_previsionnelle": None,
+             "achats_reste_a_payer": None, "cautions": [],
+             "documents_manquants": [], "documents_expires": [],
+             "incoherences": []}
+    if chantiers is not None and len(chantiers):
+        rows = chantiers[chantiers["chantier"].astype(str) == str(nom)]
+        if len(rows):
+            row = rows.iloc[0]
+            for field in ("client", "adresse", "responsable", "reference", "statut"):
+                value = row.get(field)
+                fiche[field] = str(value) if value not in (None, "") and pd.notna(value) else None
+            for field in ("date_debut", "date_fin_prevue"):
+                value = row.get(field)
+                fiche[field] = str(pd.Timestamp(value).date()) if pd.notna(value) else None
+            marche = float(row.get("marche", 0) or 0) + float(row.get("avenants", 0) or 0)
+            fiche["marche_total"] = round(marche, 2)
+            for field in ("facture", "encaisse", "retenue", "avancement"):
+                fiche[field] = round(float(row.get(field, 0) or 0), 2)
+            fiche["reste_a_facturer"] = round(marche - fiche["facture"], 2)
+            fiche["reste_a_encaisser"] = round(fiche["facture"] - fiche["encaisse"], 2)
+            fiche["incoherences"] = list(row.get("incoherences") or []) \
+                if isinstance(row.get("incoherences"), list) else []
+    if costs is not None and len(costs) and "chantier" in costs:
+        rows = costs[costs["chantier"].astype(str) == str(nom)]
+        if len(rows):
+            row = rows.iloc[0]
+            for src, dst in (("budget", "budget"), ("engage", "engage"),
+                             ("reste_a_payer", "reste_a_payer_fournisseurs"),
+                             ("marge_previsionnelle", "marge_previsionnelle")):
+                if src in rows.columns and pd.notna(row.get(src)):
+                    fiche[dst] = round(float(row[src]), 2)
+    if achats is not None and len(achats) and "chantier" in achats:
+        rows = achats_analysis(achats)
+        rows = rows[rows["chantier"].astype(str) == str(nom)]
+        if len(rows):
+            fiche["achats_reste_a_payer"] = round(float(rows["reste_a_payer"].sum()), 2)
+    if cautions is not None and len(cautions) and "chantier" in cautions:
+        for _, row in cautions[cautions["chantier"].astype(str) == str(nom)].iterrows():
+            fiche["cautions"].append({
+                "type": row.get("type"), "montant": float(row.get("montant", 0) or 0),
+                "echeance": str(pd.Timestamp(row["echeance"]).date())
+                if pd.notna(row.get("echeance")) else None,
+                "statut": row.get("statut")})
+    if documents is not None and len(documents):
+        docs = documents[(documents["entite"].astype(str) == str(nom))]
+        today = pd.Timestamp.today().normalize()
+        for _, doc in docs.iterrows():
+            expiry = doc.get("date_expiration")
+            if pd.notna(expiry) and pd.Timestamp(expiry) < today:
+                fiche["documents_expires"].append(str(doc["document"]))
+            elif doc.get("present") is not True:
+                fiche["documents_manquants"].append(str(doc["document"]))
+    return fiche
