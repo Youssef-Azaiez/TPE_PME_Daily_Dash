@@ -34,7 +34,9 @@ DATA_DIR = APP_DIR / "data"
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
 st.title("💰 Dashboard de trésorerie PME")
 st.markdown("""<style>
-[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; font-size: 1.55rem; }
+[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; font-size: 1.3rem; white-space: normal; overflow: visible; text-overflow: clip; }
+[data-testid="stMetricLabel"] { white-space: normal; overflow: visible; text-overflow: clip; }
+[data-testid="stMetricLabel"] p { white-space: normal; overflow: visible; text-overflow: clip; }
 [data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>""", unsafe_allow_html=True)
@@ -342,7 +344,7 @@ c2.metric("Total décaissé", fmt_eur(abs(k['spent'])), border=True, help="Déca
           delta=f"{delta['decaissements_pct']:+.1f} % vs période précédente" if delta['decaissements_pct'] is not None else None,
           delta_color="inverse")
 c3.metric("Solde net de la période", fmt_eur(k['net']), border=True, help="Encaissé moins décaissé sur la période.")
-c4.metric("Autonomie de trésorerie", f"{health['runway_mois']} mois" if health['runway_mois'] else "—", border=True,
+c4.metric("Autonomie de trésorerie", f"{str(health['runway_mois']).replace('.', ',')} mois" if health['runway_mois'] else "—", border=True,
           help="Solde rapporté aux décaissements mensuels moyens des 3 derniers mois.")
 c5.metric("Retard moyen de paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—", border=True,
           help="Ancienneté moyenne des factures clients en retard.")
@@ -382,7 +384,7 @@ with tab_dir:
     ex = executive_summary(df, unpaid_invoices, employees, opening_balance=opening_balance)
     d1, d2, d3 = st.columns(3)
     d1.metric("💶 Combien il reste", fmt_eur(ex['solde']), border=True, help="Solde d'ouverture plus mouvements importés.")
-    d2.metric("⏳ Combien de temps ça tient", f"{ex['runway_mois']} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
+    d2.metric("⏳ Combien de temps ça tient", f"{str(ex['runway_mois']).replace('.', ',')} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
     d3.metric("🔮 Solde projeté à 13 semaines", fmt_eur(ex['solde_13_semaines']), border=True, help="Prévision glissante, paie programmée incluse si salariés chargés.")
     if ex["prochaine_paie"]:
         st.write(f"**Prochaine paie** : {ex['prochaine_paie']['montant']:,.0f} € le "
