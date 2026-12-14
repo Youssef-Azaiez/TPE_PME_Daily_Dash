@@ -108,11 +108,22 @@ def chantier_cost_control(frame):
         budget=("budget", "sum"), engage=("engage", "sum"),
         factures_fournisseurs=("facture", "sum"), paye=("paye", "sum"),
         marche=("marche", "max"))
+    if "budget_revise" in out.columns:
+        out["budget_revise"] = out["budget_revise"].map(parse_amount).fillna(0.0).clip(lower=0)
+        grouped = grouped.merge(
+            out.groupby("chantier", as_index=False)["budget_revise"].sum(),
+            on="chantier", how="left")
+    else:
+        grouped["budget_revise"] = grouped["budget"]
+    grouped["cout_reel"] = grouped["factures_fournisseurs"]
     grouped["ecart_budget"] = grouped["engage"] - grouped["budget"]
     grouped["reste_a_payer"] = (grouped["factures_fournisseurs"] - grouped["paye"]).clip(lower=0)
     grouped["marge_budgetaire_estimee"] = grouped["marche"] - grouped["budget"]
+    grouped["marge_previsionnelle"] = grouped["marche"] - grouped["budget_revise"]
+    grouped["marge_reelle_estimee"] = grouped["marche"] - grouped["cout_reel"]
     grouped["marge_sur_engage_estimee"] = grouped["marche"] - grouped["engage"]
-    grouped["alerte_budget"] = grouped["ecart_budget"] > 0
+    grouped["ecart_budget_revise"] = grouped["engage"] - grouped["budget_revise"]
+    grouped["alerte_budget"] = (grouped["ecart_budget"] > 0) | (grouped["ecart_budget_revise"] > 0)
     result = grouped.sort_values("ecart_budget", ascending=False).reset_index(drop=True)
     # Les valeurs problématiques restent visibles pour éviter de masquer les écarts.
     result.attrs["invalid_values"] = invalid_values

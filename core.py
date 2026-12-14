@@ -904,7 +904,14 @@ def collection_plan(invoices: pd.DataFrame, today=None) -> pd.DataFrame:
 
 
 CHANTIER_ALIASES = {
-    "chantier": ["chantier", "affaire", "projet"],
+    "reference": ["reference", "ref", "code chantier", "numero"],
+    "chantier": ["chantier", "affaire", "projet", "nom du chantier"],
+    "adresse": ["adresse", "lieu"],
+    "date_debut": ["date de demarrage", "date de démarrage", "date debut", "date début", "debut"],
+    "date_fin_prevue": ["date de fin previsionnelle", "date de fin prévisionnelle", "date fin", "fin prevue"],
+    "avenants": ["avenants", "avenant", "montant des avenants"],
+    "responsable": ["responsable", "conducteur de travaux", "chef de chantier"],
+    "statut": ["statut", "etat", "état"],
     "client": ["client", "maitre d'ouvrage", "maître d'ouvrage"],
     "marche": ["montant du marche", "montant du marché", "marche", "marché"],
     "facture": ["facture", "situe", "situé", "travaux factures"],
@@ -928,8 +935,11 @@ def preprocess_chantiers(df: pd.DataFrame) -> pd.DataFrame:
     df = df.rename(columns=mapping)
     for col in CHANTIER_ALIASES:
         if col not in df.columns:
-            df[col] = 0 if col not in ("chantier", "client") else ""
-    for col in ("marche", "facture", "encaisse", "retenue", "avancement"):
+            df[col] = 0 if col not in ("chantier", "client", "reference", "adresse",
+                                       "responsable", "statut", "date_debut", "date_fin_prevue") else ""
+    for col in ("date_debut", "date_fin_prevue"):
+        df[col] = pd.to_datetime(df[col], errors="coerce", dayfirst=True)
+    for col in ("marche", "avenants", "facture", "encaisse", "retenue", "avancement"):
         df[col] = pd.to_numeric(df[col].astype(str).str.replace(" ", "").str.replace(",", ".")
                                 .str.replace("%", ""), errors="coerce").fillna(0)
     return df[list(CHANTIER_ALIASES)].reset_index(drop=True)
@@ -938,10 +948,13 @@ def preprocess_chantiers(df: pd.DataFrame) -> pd.DataFrame:
 def chantier_analysis(df: pd.DataFrame) -> pd.DataFrame:
     """Trésorerie par chantier : reste à facturer, reste à encaisser, retenues."""
     out = df.copy()
-    out["reste_a_facturer"] = (out["marche"] - out["facture"]).round(2)
+    if "avenants" not in out.columns:
+        out["avenants"] = 0.0
+    out["marche_total"] = (out["marche"] + out["avenants"].fillna(0)).round(2)
+    out["reste_a_facturer"] = (out["marche_total"] - out["facture"]).round(2)
     out["reste_a_encaisser"] = (out["facture"] - out["encaisse"]).round(2)
     out["tresorerie_bloquee"] = (out["reste_a_encaisser"] + out["retenue"]).round(2)
-    out["pct_facture"] = (out["facture"].div(out["marche"].where(out["marche"] != 0)) * 100).round(1).fillna(0)
+    out["pct_facture"] = (out["facture"].div(out["marche_total"].where(out["marche_total"] != 0)) * 100).round(1).fillna(0)
     return out.sort_values("tresorerie_bloquee", ascending=False).reset_index(drop=True)
 
 
@@ -1217,7 +1230,7 @@ def forecast_scenarios(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
 
 def forecast_breakdown(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
                        employees: pd.DataFrame | None = None, today=None,
-                       opening_balance: float = 0.0) -> dict:
+                       opening_balance: float = 0.0, supplier_due: dict | None = None) -> dict:
     """Décomposition explicite des flux utilisés par la prévision.
 
     Distingue solde actuel, historique, récurrents, factures à échoir,
@@ -1251,8 +1264,13 @@ def forecast_breakdown(df: pd.DataFrame, invoices: pd.DataFrame | None = None,
         "factures_deja_encaissees_exclues": round(already_collected, 2),
         "decaissements_recurrents_12_semaines_hors_paie": round(float(recurring_out["amount"].sum()), 2) if len(recurring_out) else 0.0,
         "salaires_charges_mensuels_estimes": payroll_summary(employees)["cout_employeur_mensuel"] if employees is not None and len(employees) else None,
-        "echeances_fournisseurs": None,
-        "echeances_fournisseurs_note": "Non renseignées dans les données importées : non incluses dans la prévision.",
+        "echeances_fournisseurs": supplier_due,
+        "echeances_fournisseurs_note": (
+            f"Factures fournisseurs non réglées : {supplier_due['total']:,.0f} € "
+            f"(dont {supplier_due['en_retard']:,.0f} € en retard, "
+            f"{supplier_due['sous_30_jours']:,.0f} € sous 30 jours), d'après le module Achats."
+            if supplier_due else
+            "Non renseignées : importez le module Achats pour les inclure dans la prévision."),
         "depenses_exceptionnelles_12_semaines": round(exceptional, 2),
         "fraicheur": data_freshness(df, today=today),
         "mention": "Estimations, pas des soldes bancaires garantis.",

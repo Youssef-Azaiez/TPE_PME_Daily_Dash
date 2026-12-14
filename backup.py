@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 
 BACKUP_VERSION = 1
 DATASETS = ("transactions", "factures", "salaries", "chantiers",
-            "clients", "fournisseurs", "couts_chantiers")
+            "clients", "fournisseurs", "couts_chantiers",
+            "achats", "cautions", "documents", "sous_traitants",
+            "echeances", "validations")
 
 
 def _checksum(payload: dict) -> str:
@@ -52,7 +54,7 @@ def read_backup(raw: bytes) -> dict:
 
 _DATE_HINTS = ("date", "echeance", "échéance", "debut", "début", "fin", "naissance", "embauche")
 _NUMERIC_HINTS = ("amount", "montant", "salaire", "budget", "cout", "coût", "prix",
-                  "total", "solde", "retenue", "avancement", "engage", "facture",
+                  "total", "solde", "retenue", "avancement", "engage", "facture", "commande", "livre",
                   "paye", "payé", "reste", "marge", "caution", "encaisse", "encaissé", "marche",
                   "marché", "delai", "délai", "brut", "net", "jours", "heures")
 

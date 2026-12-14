@@ -48,7 +48,7 @@ def _roundtrip():
 def test_sauvegarde_restauration_complete_types_et_kpi():
     frames, payload = _roundtrip()
     restored = restore_datasets(payload)
-    assert set(restored) == set(frames)
+    assert set(frames) <= set(restored)  # lot E : catégories BTP ajoutées
     tx = restored["transactions"]
     assert str(tx["date"].dtype).startswith("datetime64")
     assert tx["amount"].sum() == pytest.approx(frames["transactions"]["amount"].sum())

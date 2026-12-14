@@ -18,6 +18,8 @@ from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
+from btp import (achats_analysis, documents_analysis, normalize_btp,
+                 sous_traitants_analysis, supplier_due)
 from backup import build_backup, frame_to_records, read_backup, restore_datasets
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
@@ -239,6 +241,17 @@ with st.sidebar:
     chantier_costs_file = None
     if can(role, "prevision"):
         chantier_costs_file = st.file_uploader("Coûts détaillés par chantier (CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
+    btp_files = {}
+    if can(role, "prevision") and not read_only:
+        with st.expander("🏗️ Modules BTP (imports CSV/XLSX)"):
+            for _mod, _label in (("achats", "Achats / bons de commande"), ("cautions", "Cautions et retenues"),
+                                 ("documents", "Documents (salariés, fournisseurs, sous-traitants, chantiers)"),
+                                 ("sous_traitants", "Sous-traitants"), ("echeances", "Échéances administratives"),
+                                 ("validations", "Validations internes")):
+                btp_files[_mod] = st.file_uploader(_label, type=["xlsx", "csv"],
+                                                   max_upload_size=10, key=f"btp_{_mod}")
+            st.caption("Sans import, ces modules affichent « non renseigné » hors démonstration. "
+                       "Les lignes invalides sont rejetées avec leur raison.")
     demo = st.button("▶️ Lancer la démonstration (données fictives)", width="stretch")
     opening_balance = st.number_input(
         "Solde d'ouverture (€)",
@@ -273,6 +286,7 @@ chantiers = None
 clients = None
 suppliers = None
 chantier_costs = None
+btp_data = {m: None for m in ('achats','cautions','documents','sous_traitants','echeances','validations')}
 if uploaded:
     try:
         frames = {}
@@ -367,6 +381,20 @@ if invoices_file is not None:
     except Exception as e:  # noqa: BLE001
         st.error(f"Erreur de lecture des factures : {e}")
 
+for _mod, _file in btp_files.items():
+    if _file is not None:
+        try:
+            btp_data[_mod] = normalize_btp(read_table(_file), _mod)
+            audit(f"Import BTP {_mod}", f"{_file.name} · {len(btp_data[_mod])} ligne(s)")
+            _rej = btp_data[_mod].attrs.get("rejected_rows", [])
+            if _rej:
+                st.warning(f"{_mod} : {len(_rej)} ligne(s) rejetée(s), exclues des calculs.")
+                with st.expander(f"Voir les lignes rejetées ({_mod})"):
+                    st.dataframe(pd.DataFrame(_rej), width="stretch", hide_index=True)
+        except Exception as e:  # noqa: BLE001
+            st.error(f"Erreur d'import {_mod} : {e}")
+            btp_data[_mod] = None
+
 # --- Persistance métier : sauvegarde et rechargement depuis la base ---
 if df is not None and can(role, "prevision"):
     with st.sidebar:
@@ -389,7 +417,12 @@ if df is not None and can(role, "prevision"):
                   for name, frame in (("transactions", df), ("factures", invoices),
                                       ("salaries", employees), ("chantiers", chantiers),
                                       ("clients", clients), ("fournisseurs", suppliers),
-                                      ("couts_chantiers", chantier_costs))}
+                                      ("couts_chantiers", chantier_costs),
+                                      ("achats", btp_data["achats"]), ("cautions", btp_data["cautions"]),
+                                      ("documents", btp_data["documents"]),
+                                      ("sous_traitants", btp_data["sous_traitants"]),
+                                      ("echeances", btp_data["echeances"]),
+                                      ("validations", st.session_state.get("validations_locales", btp_data["validations"])))}
         st.download_button("⬇️ Sauvegarde locale complète (JSON)",
                            build_backup(_local, rules, st.session_state.get("username", ""),
                                         decisions=st.session_state.get("detection_decisions", {})),
@@ -424,7 +457,8 @@ if df is not None and can(role, "prevision"):
 _restored = st.session_state.get("restored_datasets")
 _explicit_import = bool(uploaded or invoices_file is not None or employees_file is not None
                         or clients_file is not None or suppliers_file is not None
-                        or chantiers_file is not None or chantier_costs_file is not None)
+                        or chantiers_file is not None or chantier_costs_file is not None
+                        or any(f is not None for f in btp_files.values()))
 if _restored and not _explicit_import:
     df = _restored.get("transactions") if _restored.get("transactions") is not None else df
     invoices = _restored.get("factures")
@@ -433,6 +467,12 @@ if _restored and not _explicit_import:
     clients = _restored.get("clients")
     suppliers = _restored.get("fournisseurs")
     chantier_costs = _restored.get("couts_chantiers")
+    for _mod in btp_data:
+        if _restored.get(_mod) is not None:
+            try:
+                btp_data[_mod] = normalize_btp(_restored[_mod], _mod)
+            except ValueError:
+                btp_data[_mod] = _restored[_mod]
     if st.session_state.get("restored_rules"):
         rules = st.session_state["restored_rules"]
     st.info("📂 Données restaurées depuis la sauvegarde locale. "
@@ -661,7 +701,8 @@ if tab_prev is not None:
                          "Hypothèses": _sc["hypotheses"]})
     show(pd.DataFrame(_sc_rows))
     with st.expander("Décomposition des flux utilisés par la prévision"):
-        _bd = forecast_breakdown(df, unpaid_invoices, employees, opening_balance=opening_balance)
+        _bd = forecast_breakdown(df, unpaid_invoices, employees, opening_balance=opening_balance,
+                                 supplier_due=supplier_due(btp_data['achats']))
         _labels = {
             "solde_ouverture": "Solde d'ouverture saisi (€)",
             "solde_actuel_estime": "Solde actuel estimé, ouverture + mouvements (€)",
@@ -815,8 +856,16 @@ if tab_sal is not None:
                             width="stretch")
             st.subheader("📁 Dossiers salariés : complétude documentaire")
             st.caption("Contrat signé, pièce d'identité, RIB, Carte Vitale, visite médicale, formation sécurité.")
-            demo_banner()
-            show(document_completeness(DEMO_SALARIE_DOCS, SALARIE_DOCS))
+            if btp_data["documents"] is not None:
+                _docs = btp_data["documents"]
+                _sal = _docs[_docs["type_entite"].astype(str).str.lower().str.contains("salar")]
+                show(documents_analysis(_sal)) if len(_sal) else st.info(
+                    "Documents salariés non renseignés dans l'import Documents (type_entite = salarie).")
+            elif st.session_state.get("demo"):
+                demo_banner()
+                show(document_completeness(DEMO_SALARIE_DOCS, SALARIE_DOCS))
+            else:
+                st.info("Documents salariés non renseignés : importez le fichier Documents (module BTP).")
             st.caption("L'historique complet des actions est dans l'onglet 🕘 Historique.")
             st.subheader("Effectif (données sensibles masquées)")
             display = employees.copy()
@@ -852,19 +901,49 @@ if tab_ch is not None:
                             width="stretch")
             st.subheader("📁 Dossiers chantiers : complétude documentaire")
             st.caption("Marché signé, ordre de service, assurance, plan de prévention, caution, PV de réception, DGD.")
-            demo_banner()
-            show(document_completeness(DEMO_CHANTIER_DOCS, CHANTIER_DOCS))
+            if btp_data["documents"] is not None:
+                show(documents_analysis(btp_data["documents"]))
+            elif st.session_state.get("demo"):
+                demo_banner()
+                show(document_completeness(DEMO_CHANTIER_DOCS, CHANTIER_DOCS))
+            else:
+                st.info("Documents non renseignés : importez le fichier Documents (module BTP).")
             st.subheader("🔒 Cautions et retenues de garantie")
-            demo_banner()
-            show(caution_alerts(DEMO_CAUTIONS).rename(columns={"statut": "statut_caution"}))
-            st.subheader("🛒 Achats par chantier")
-            demo_banner()
-            show(purchase_summary(DEMO_ACHATS).rename(columns={"facture": "facture_achat"}))
+            if btp_data["cautions"] is not None:
+                show(caution_alerts(btp_data["cautions"].to_dict("records")).rename(
+                    columns={"statut": "statut_caution"}))
+                show(btp_data["cautions"])
+            elif st.session_state.get("demo"):
+                demo_banner()
+                show(caution_alerts(DEMO_CAUTIONS).rename(columns={"statut": "statut_caution"}))
+            else:
+                st.info("Cautions non renseignées : importez le fichier Cautions (module BTP).")
+            st.subheader("🛒 Achats et bons de commande")
+            if btp_data["achats"] is not None:
+                _ach = achats_analysis(btp_data["achats"])
+                _due = supplier_due(btp_data["achats"])
+                if _due:
+                    st.metric("Factures fournisseurs non réglées", fmt_eur(_due["total"]),
+                              help=f"Dont {fmt_eur(_due['en_retard'])} en retard d'échéance.")
+                show(_ach)
+            elif st.session_state.get("demo"):
+                demo_banner()
+                show(purchase_summary(DEMO_ACHATS).rename(columns={"facture": "facture_achat"}))
+            else:
+                st.info("Achats non renseignés : importez le fichier Achats (module BTP).")
             st.subheader("👷 Sous-traitants : documents à valider")
             st.caption("Kbis, URSSAF, assurance décennale, contrat, agrément, attestation de vigilance. "
                        "Un dossier incomplet = risque juridique et de paiement direct.")
-            demo_banner()
-            show(document_completeness(DEMO_SOUS_TRAITANTS, SOUS_TRAITANT_DOCS))
+            if btp_data["sous_traitants"] is not None:
+                show(sous_traitants_analysis(btp_data["sous_traitants"]))
+            elif st.session_state.get("demo"):
+                demo_banner()
+                show(document_completeness(DEMO_SOUS_TRAITANTS, SOUS_TRAITANT_DOCS))
+            else:
+                st.info("Sous-traitants non renseignés : importez le fichier Sous-traitants (module BTP).")
+            _sel = st.selectbox("Consulter un chantier", list(analysis["chantier"]), key="chantier_detail")
+            _row = analysis[analysis["chantier"] == _sel].iloc[0]
+            st.write({k: _row[k] for k in analysis.columns if pd.notna(_row[k]) and str(_row[k]) != ""})
             show(analysis.rename(columns={"facture": "facture_ch"})[["chantier", "tresorerie_bloquee",
                  "reste_a_facturer", "reste_a_encaisser", "client", "marche", "facture_ch",
                  "encaisse", "retenue", "avancement", "pct_facture"]])
@@ -898,8 +977,13 @@ if tab_ech is not None:
     with tab_ech:
         st.subheader("📅 Échéances administratives")
         st.caption("URSSAF, TVA, paie, assurances, contrôles : rien ne doit être découvert au dernier moment.")
-        demo_banner()
-        show(admin_deadlines(DEMO_ECHEANCES))
+        if btp_data["echeances"] is not None:
+            show(admin_deadlines(btp_data["echeances"].to_dict("records")))
+        elif st.session_state.get("demo"):
+            demo_banner()
+            show(admin_deadlines(DEMO_ECHEANCES))
+        else:
+            st.info("Échéances non renseignées : importez le fichier Échéances (module BTP).")
         st.subheader("🏢 Dépenses du bureau")
         st.caption("Loyer, énergie, télécoms, fournitures, assurances, frais bancaires, "
                    "restauration et transport : le coût de fonctionnement du bureau, "
@@ -920,12 +1004,36 @@ if tab_ech is not None:
             show(office)
         st.subheader("✅ Validations internes en attente")
         st.caption("Demandes d'achat, locations, congés : qui demande, combien, depuis quand, qui valide.")
-        demo_banner()
-        queue = validation_queue(DEMO_VALIDATIONS)
-        if queue.empty:
-            st.success("Aucune validation en attente.")
+        if btp_data["validations"] is not None:
+            _val = st.session_state.setdefault("validations_locales",
+                                               btp_data["validations"].copy())
+            show(_val)
+            _pend = _val[_val["statut"].astype(str).str.lower().str.contains("attente")]
+            for _i, _r in _pend.iterrows():
+                _c1, _c2, _c3 = st.columns([3, 1, 1])
+                _c1.write(f"**{_r['libelle']}** · {_r.get('demandeur') or ''} · "
+                          f"{fmt_eur(_r['montant']) if pd.notna(_r.get('montant')) else 'sans montant'}")
+                if _c2.button("Valider", key=f"val_ok_{_i}"):
+                    _val.at[_i, "statut"] = "validée"
+                    _val.at[_i, "historique"] = f"{_val.at[_i, 'historique'] or ''} Validée par {st.session_state.get('username', '')}.".strip()
+                    audit("Validation interne validée", str(_r["libelle"]))
+                    st.rerun()
+                if _c3.button("Refuser", key=f"val_no_{_i}"):
+                    _val.at[_i, "statut"] = "refusée"
+                    _val.at[_i, "historique"] = f"{_val.at[_i, 'historique'] or ''} Refusée par {st.session_state.get('username', '')}.".strip()
+                    audit("Validation interne refusée", str(_r["libelle"]))
+                    st.rerun()
+            if _pend.empty:
+                st.success("Aucune validation en attente.")
+        elif st.session_state.get("demo"):
+            demo_banner()
+            queue = validation_queue(DEMO_VALIDATIONS)
+            if queue.empty:
+                st.success("Aucune validation en attente.")
+            else:
+                show(queue)
         else:
-            show(queue)
+            st.info("Validations non renseignées : importez le fichier Validations (module BTP).")
 
 # --- Onglet Transactions : détail filtrable et export ---
 with tab_data:
