@@ -122,8 +122,9 @@ with st.sidebar:
         st.success(f"Connecté : {st.session_state['username']} ({st.session_state['role']})")
         if st.button("Se déconnecter"):
             audit("Déconnexion")
-            st.session_state.pop("role", None)
-            st.session_state.pop("username", None)
+            for key in list(st.session_state.keys()):
+                if key not in ("attempts",):
+                    st.session_state.pop(key, None)
             st.rerun()
     else:
         username = st.text_input("Identifiant")
@@ -135,9 +136,13 @@ with st.sidebar:
             else:
                 role = authenticate(users, username, password)
                 st.session_state["attempts"] = register_attempt(attempt_state, bool(role), time.time())
-                log_action(st.session_state.setdefault("audit", []),
+                entries = log_action(st.session_state.setdefault("audit", []),
                            username.strip().lower(), role or "-",
                            "Connexion réussie" if role else "Échec de connexion")
+                try:
+                    insert_audit(supabase_config(configured_secrets), entries[-1])
+                except Exception:
+                    pass
                 if role:
                     st.session_state["role"] = role
                     st.session_state["username"] = username.strip().lower()
@@ -161,15 +166,18 @@ if not role:
 
 with st.sidebar:
     st.header("📂 Données")
-    uploaded = st.file_uploader("Export(s) bancaire(s) (.xlsx, .csv)", type=["xlsx", "csv"], accept_multiple_files=True, max_upload_size=10)
-    invoices_file = st.file_uploader("Factures clients (optionnel, XLSX/CSV)",
+    read_only = not can(role, "prevision")
+    if read_only:
+        st.caption("Rôle lecture seule : les imports sont réservés aux rôles admin et user, la démonstration reste consultable.")
+    uploaded = None if read_only else st.file_uploader("Export(s) bancaire(s) (.xlsx, .csv)", type=["xlsx", "csv"], accept_multiple_files=True, max_upload_size=10)
+    invoices_file = None if read_only else st.file_uploader("Factures clients (optionnel, XLSX/CSV)",
                                      type=["xlsx", "csv"], max_upload_size=10)
     employees_file = None
     if can(role, "salaries"):
         employees_file = st.file_uploader("Fiches salariés fictives ou de test (admin uniquement)",
                                           type=["xlsx", "csv"], max_upload_size=10)
-    clients_file = st.file_uploader("Répertoire clients (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
-    suppliers_file = st.file_uploader("Répertoire fournisseurs (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
+    clients_file = None if read_only else st.file_uploader("Répertoire clients (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
+    suppliers_file = None if read_only else st.file_uploader("Répertoire fournisseurs (optionnel, CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
     chantier_costs_file = None
     if can(role, "prevision"):
         chantier_costs_file = st.file_uploader("Coûts détaillés par chantier (CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
@@ -458,6 +466,8 @@ if tab_prev is not None:
     weekly = weekly_forecast_with_payroll(df, unpaid_invoices, employees,
                                           client_delay_days=delay, revenue_change_pct=change,
                                           opening_balance=opening_balance)
+    st.caption("Encaissements et décaissements moyens : moyenne hebdomadaire des 12 dernières semaines, "
+               "donc constante par construction. Les variations viennent des factures à échoir et de la paie programmée.")
     if employees is not None:
         st.caption("Paie incluse : le coût employeur mensuel est programmé chaque semaine contenant le 28 du mois.")
     chart = alt.Chart(weekly).mark_area(opacity=0.25, color="#2563EB").encode(
@@ -635,7 +645,7 @@ if tab_hist is not None:
 
 if tab_ech is not None:
     with tab_ech:
-        st.subheader("📅 Échéances administratives à venir")
+        st.subheader("📅 Échéances administratives")
         st.caption("URSSAF, TVA, paie, assurances, contrôles : rien ne doit être découvert au dernier moment.")
         show(admin_deadlines(DEMO_ECHEANCES))
         st.subheader("🏢 Dépenses du bureau")
