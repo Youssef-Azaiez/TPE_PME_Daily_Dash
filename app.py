@@ -13,7 +13,8 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_action,
+from auth import (audit_for_user, authenticate, can, demo_enabled, is_locked,
+                  load_users, log_action, require,
                   register_attempt, session_expired)
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
@@ -96,8 +97,8 @@ def audit(action, detail=""):
                    st.session_state["username"], st.session_state.get("role", ""), action, detail)
         try:
             insert_audit(supabase_config(dict(st.secrets)), entries[-1])
-        except Exception:
-            pass
+        except Exception:  # base facultative : le journal de session reste la référence
+            entries[-1]["detail"] = (entries[-1].get("detail", "") + " (base injoignable)").strip()
 
 
 rules = load_rules()
@@ -119,9 +120,11 @@ try:
     configured_secrets = dict(st.secrets)
 except Exception:  # secrets absents en environnement local
     configured_secrets = {}
-# Démonstration publique par défaut (données fictives) ; production uniquement
-# si APP_ENV=production est défini explicitement (variable ou secrets).
-APP_ENV = str(os.getenv("APP_ENV") or configured_secrets.get("APP_ENV") or "development").strip().lower()
+# Démonstration JAMAIS par défaut : APP_ENV=demo ou ALLOW_DEMO_USERS=true
+# explicites (variable ou secrets), données fictives uniquement. Sans
+# [users] ni activation démo, le démarrage est refusé (fail-closed).
+APP_ENV = str(os.getenv("APP_ENV") or configured_secrets.get("APP_ENV") or "").strip().lower()
+DEMO_MODE = demo_enabled(configured_secrets, APP_ENV)
 try:
     users = load_users(configured_secrets, environment=APP_ENV)
 except (RuntimeError, ValueError) as exc:
@@ -150,8 +153,8 @@ with st.sidebar:
                            "Connexion réussie" if role else "Échec de connexion")
                 try:
                     insert_audit(supabase_config(configured_secrets), entries[-1])
-                except Exception:
-                    pass
+                except Exception:  # base facultative, connexion locale inchangée
+                    entries[-1]["detail"] = "base injoignable"
                 if role:
                     st.session_state["role"] = role
                     st.session_state["username"] = username.strip().lower()
@@ -159,8 +162,10 @@ with st.sidebar:
                     st.rerun()
                 else:
                     st.error("Identifiants incorrects.")
-        if APP_ENV != "production" and not configured_secrets.get("users"):
-            st.caption("Comptes de démonstration : admin / admin-demo, user / user-demo, viewer / viewer-demo. Données fictives uniquement.")
+        if DEMO_MODE and not configured_secrets.get("users"):
+            st.warning("⚠️ Mode démonstration explicitement activé : comptes publics "
+                       "admin / admin-demo, user / user-demo, viewer / viewer-demo. "
+                       "Données fictives uniquement, ne jamais importer de données réelles.")
 role = st.session_state.get("role")
 if role and session_expired(st.session_state.get("last_activity", 0), time.time()):
     purge_session(st.session_state)
@@ -187,7 +192,7 @@ if _pending_settings:
     st.session_state["forecast_revenue_change"] = int(_fc.get("revenue_change_pct") or 0)
 with st.sidebar:
     st.header("📂 Données")
-    read_only = not can(role, "prevision")
+    read_only = not can(role, "import")
     if read_only:
         st.caption("Rôle lecture seule : les imports sont réservés aux rôles admin et user, la démonstration reste consultable.")
     uploaded = None if read_only else st.file_uploader("Export(s) bancaire(s) (.xlsx, .csv)", type=["xlsx", "csv"], accept_multiple_files=True, max_upload_size=10)
@@ -220,6 +225,7 @@ with st.sidebar:
     opening_balance = st.number_input(
         "Solde d'ouverture (€)",
         key="opening_balance_value",
+        disabled=not can(role, "settings"),
         help="Solde bancaire total juste avant la première opération importée. Pour plusieurs comptes, saisissez la somme de leurs soldes d'ouverture.",
     )
     st.caption("Les prévisions utilisent ce solde d'ouverture + les mouvements importés. Ne saisissez pas le solde actuel si les mouvements importés le couvrent déjà.")
@@ -360,6 +366,7 @@ if df is not None and can(role, "backup"):
     with st.sidebar:
         st.header("💾 Base de données")
         if st.button("Sauvegarder les données actuelles", width="stretch"):
+            require(role, "backup")
             payload = {}
             for name, frame in (("transactions", df), ("factures", invoices),
                                 ("salaries", employees), ("chantiers", chantiers)):
@@ -438,6 +445,7 @@ if df is not None and can(role, "backup"):
                     mime="application/json", width="stretch")
                 if st.checkbox("Je confirme le remplacement des données de session"):
                     if st.button("Restaurer maintenant", width="stretch"):
+                        require(role, "restore")
                         # Réinjection réelle : les modules liront ces DataFrames.
                         st.session_state["restored_datasets"] = restore_datasets(_payload)
                         st.session_state["restored_rules"] = _payload.get("rules") or {}
@@ -502,6 +510,7 @@ if df is None and can(role, "restore"):
                 st.caption(f"Sauvegarde du {_cold_payload['created_at']} : {_cold_counts}. Intégrité vérifiée.")
                 if st.checkbox("Je confirme la restauration de ces données", key="confirm_cold_restore"):
                     if st.button("Restaurer maintenant", width="stretch", key="do_cold_restore"):
+                        require(role, "restore")
                         st.session_state["restored_datasets"] = restore_datasets(_cold_payload)
                         st.session_state["restored_rules"] = _cold_payload.get("rules") or {}
                         st.session_state["detection_decisions"] = _cold_payload.get("decisions") or {}
@@ -858,6 +867,7 @@ if tab_imp is not None:
                         _k = f"{invoice_key(_row)}|{_cand['date']}|{_cand['montant']}"
                         _b1, _b2 = st.columns(2)
                         if _b1.button("✅ Affecter à cette facture", key=f"aff-{_k}"):
+                            require(role, "validations")
                             _dec = st.session_state.setdefault("decisions_rapprochement", [])
                             _dec.append(make_decision("affecter", invoice_key(_row),
                                                       _cand["date"], _cand["montant"],
@@ -865,6 +875,7 @@ if tab_imp is not None:
                             audit("Rapprochement manuel", f"{_row['client']} {_cand['montant']:.2f} €")
                             st.rerun()
                         if _b2.button("🚫 Rejeter ce candidat", key=f"rej-{_k}"):
+                            require(role, "validations")
                             _dec = st.session_state.setdefault("decisions_rapprochement", [])
                             _dec.append(make_decision("rejeter", invoice_key(_row),
                                                       _cand["date"], _cand["montant"],
@@ -882,6 +893,7 @@ if tab_imp is not None:
                     if can(role, "validations"):
                         _k = f"{invoice_key(_row)}|{_pay['date']}|{_pay['montant']}"
                         if st.button("↩️ Désaffecter (corriger)", key=f"des-{_k}"):
+                            require(role, "validations")
                             _dec = st.session_state.setdefault("decisions_rapprochement", [])
                             _dec.append(make_decision("desaffecter", invoice_key(_row),
                                                       _pay["date"], _pay["montant"],
@@ -893,6 +905,7 @@ if tab_imp is not None:
                 st.caption(f"{len(st.session_state['decisions_rapprochement'])} décision(s) "
                            "manuelle(s) de rapprochement en session, réversibles.")
                 if st.button("Réinitialiser les décisions manuelles"):
+                    require(role, "validations")
                     st.session_state["decisions_rapprochement"] = []
                     st.rerun()
         summary = overdue_summary(unpaid)
@@ -1117,11 +1130,13 @@ if tab_ech is not None:
                 _c1.write(f"**{_r['libelle']}** · {_r.get('demandeur') or ''} · "
                           f"{fmt_eur(_r['montant']) if pd.notna(_r.get('montant')) else 'sans montant'}")
                 if _c2.button("Valider", key=f"val_ok_{_i}"):
+                    require(role, "validations")
                     _val.at[_i, "statut"] = "validée"
                     _val.at[_i, "historique"] = f"{_val.at[_i, 'historique'] or ''} Validée par {st.session_state.get('username', '')}.".strip()
                     audit("Validation interne validée", str(_r["libelle"]))
                     st.rerun()
                 if _c3.button("Refuser", key=f"val_no_{_i}"):
+                    require(role, "validations")
                     _val.at[_i, "statut"] = "refusée"
                     _val.at[_i, "historique"] = f"{_val.at[_i, 'historique'] or ''} Refusée par {st.session_state.get('username', '')}.".strip()
                     audit("Validation interne refusée", str(_r["libelle"]))
@@ -1158,16 +1173,22 @@ with tab_data:
                      f"{_r['counterparty']} · {fmt_eur(_r['amount'])} · "
                      f"{len(_group)} occurrence(s) · décision : {_state}")
             show(_group.drop(columns=["empreinte"], errors="ignore"))
+            if not can(role, "validations"):
+                st.caption("Décision réservée aux rôles user et admin.")
+                continue
             _c1, _c2, _c3 = st.columns(3)
             if _c1.button("Confirmer le doublon", key=f"dup_ok_{_did}"):
+                require(role, "validations")
                 _decisions[_did] = "confirme"
                 audit("Doublon confirmé", str(_did))
                 st.rerun()
             if _c2.button("Rejeter (pas un doublon)", key=f"dup_no_{_did}"):
+                require(role, "validations")
                 _decisions[_did] = "rejete"
                 audit("Doublon rejeté", str(_did))
                 st.rerun()
             if _c3.button("Réinitialiser", key=f"dup_reset_{_did}"):
+                require(role, "validations")
                 _decisions.pop(_did, None)
                 st.rerun()
         st.caption("Un doublon confirmé reste affiché et comptabilisé : sa correction "
@@ -1183,16 +1204,22 @@ with tab_data:
                      f"débit {pd.to_datetime(_tr['date_debit']).strftime('%d/%m/%Y')} · "
                      f"crédit {pd.to_datetime(_tr['date_credit']).strftime('%d/%m/%Y')} · "
                      f"confiance {_tr['confiance']} · décision : {_state}")
+            if not can(role, "validations"):
+                st.caption("Décision réservée aux rôles user et admin.")
+                continue
             _c1, _c2, _c3 = st.columns(3)
             if _c1.button("Confirmer le transfert interne", key=f"trf_ok_{_tid}"):
+                require(role, "validations")
                 _decisions[_tid] = "confirme"
                 audit("Transfert interne confirmé", str(_tid))
                 st.rerun()
             if _c2.button("Rejeter (flux réel)", key=f"trf_no_{_tid}"):
+                require(role, "validations")
                 _decisions[_tid] = "rejete"
                 audit("Transfert interne rejeté", str(_tid))
                 st.rerun()
             if _c3.button("Réinitialiser", key=f"trf_reset_{_tid}"):
+                require(role, "validations")
                 _decisions.pop(_tid, None)
                 st.rerun()
         st.caption("Seuls les transferts confirmés sont exclus des encaissements/décaissements "
@@ -1203,7 +1230,7 @@ with tab_data:
         filtered.to_excel(buffer, index=False)
         st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")
     else:
-        st.caption("Export réservé aux rôles user et admin.")
+        st.caption("Export réservé au rôle admin.")
 
 # --- Onglet Clients et fournisseurs : répertoires et contrôle qualité ---
 if tab_ops is not None:

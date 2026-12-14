@@ -10,9 +10,12 @@ def test_permissions_par_role():
     for perm in ("import", "backup", "restore", "validations", "export",
                  "salaries", "admin"):
         assert can("admin", perm)
-    for perm in ("import", "backup", "restore", "validations", "export"):
+    for perm in ("import", "validations", "prevision", "impayes", "directories"):
         assert can("user", perm)
-    assert not can("user", "salaries") and not can("user", "admin")
+    # Matrice 1.0 : sauvegarde, restauration, export et paramètres = admin.
+    for perm in ("backup", "restore", "export", "settings", "users",
+                 "salaries", "admin"):
+        assert not can("user", perm)
     for perm in ("import", "backup", "restore", "validations", "export",
                  "salaries", "admin", "prevision", "impayes"):
         assert not can("viewer", perm)

@@ -111,10 +111,14 @@ bancaire automatique ni de comptabilité intégrée.
 ## Lancement local et garde-fou production
 
 Sous Windows, `run_local.ps1` crée l'environnement virtuel, installe les
-dépendances et lance Streamlit en mode développement. Les comptes de
-démonstration ne sont actifs qu'en mode développement explicite ; en
-production, définir `APP_ENV=production` et les comptes dans les secrets
-Streamlit, jamais dans le code. Voir `SECURITY.md` et la checklist
+dépendances et lance Streamlit. Les comptes de démonstration ne sont
+JAMAIS actifs par défaut : il faut les activer explicitement avec
+`APP_ENV=demo` ou `ALLOW_DEMO_USERS=true` (données fictives uniquement).
+Sans comptes configurés ni activation démo, le démarrage est refusé.
+En production, définir `APP_ENV=production` et les comptes dans les
+secrets Streamlit, jamais dans le code. La démonstration publique doit
+donc déclarer `APP_ENV=demo` dans ses secrets Streamlit pour continuer
+à fonctionner après fusion de ce changement. Voir `SECURITY.md` et la checklist
 d'ouverture publique avant tout usage avec des données réelles.
 
 ## Modules opérationnels
@@ -159,8 +163,9 @@ sauvegarde chiffrée est irrécupérable.
 Supabase est facultatif : s'il est configuré dans les secrets Streamlit
 (`SUPABASE_URL` en https et `SUPABASE_KEY`), l'historique des actions est
 permanent et partagé. Sans lui, l'historique reste en session et tout le
-reste fonctionne à l'identique. Variables reconnues : `APP_ENV`
-(`development` par défaut, `production` pour interdire les comptes démo),
+reste fonctionne à l'identique. Variables reconnues : `APP_ENV` (`demo` pour activer explicitement les
+comptes de démonstration, `production` pour les interdire et exiger des
+comptes en secrets ; sans valeur, aucun compte démo), `ALLOW_DEMO_USERS`,
 `SUPABASE_URL`, `SUPABASE_KEY`.
 
 Modules BTP réels par import CSV/XLSX : achats, cautions et retenues,

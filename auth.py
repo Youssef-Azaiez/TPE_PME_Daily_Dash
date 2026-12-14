@@ -10,13 +10,19 @@ import hmac
 import os
 from datetime import datetime, timezone
 
+# Matrice de la mission 1.0 : admin = gestion complète (import/export,
+# paramétrage, utilisateurs, sauvegarde/restauration) ; user = modules
+# autorisés et gestion opérationnelle, sans paramètres sensibles ;
+# viewer = consultation uniquement, aucune modification.
 ROLES = {
     "admin": {"dashboard", "prevision", "impayes", "salaries", "admin", "directories",
-              "import", "backup", "restore", "validations", "export"},
+              "import", "backup", "restore", "validations", "export",
+              "settings", "users"},
     "user": {"dashboard", "prevision", "impayes", "directories",
-             "import", "backup", "restore", "validations", "export"},
+             "import", "validations"},
     "viewer": {"dashboard"},
 }
+ALL_PERMISSIONS = frozenset().union(*ROLES.values())
 
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
@@ -57,9 +63,29 @@ DEMO_USERS = {
 }
 
 
+def demo_enabled(secrets: dict | None = None, environment: str | None = None) -> bool:
+    """Démo explicite uniquement : APP_ENV=demo ou ALLOW_DEMO_USERS=true.
+
+    Jamais par défaut, jamais en production. La démo publique doit donc
+    déclarer APP_ENV=demo dans ses secrets pour continuer à fonctionner.
+    """
+    environment = (environment or os.getenv("APP_ENV", "")).strip().lower()
+    if environment == "production":
+        return False
+    flag = str(os.getenv("ALLOW_DEMO_USERS")
+               or (secrets or {}).get("ALLOW_DEMO_USERS") or "").strip().lower()
+    return environment == "demo" or flag in ("1", "true", "yes", "oui")
+
+
 def load_users(secrets: dict | None = None, environment: str | None = None) -> dict:
-    """Charge les comptes configurés. Les comptes de démo sont interdits en production."""
-    environment = (environment or os.getenv("APP_ENV", "development")).strip().lower()
+    """Charge les comptes configurés.
+
+    Sans [users] dans les secrets, les comptes de démonstration ne sont
+    actifs que si la démo est explicitement activée (APP_ENV=demo ou
+    ALLOW_DEMO_USERS=true) ; sinon démarrage refusé, fail-closed, avec
+    la marche à suivre. En production, [users] est toujours exigé.
+    """
+    environment = (environment or os.getenv("APP_ENV", "")).strip().lower()
     if secrets and "users" in secrets:
         users = {}
         for name, cfg in secrets["users"].items():
@@ -71,9 +97,13 @@ def load_users(secrets: dict | None = None, environment: str | None = None) -> d
         if not users:
             raise RuntimeError("Aucun utilisateur configuré.")
         return users
-    if environment == "production":
-        raise RuntimeError("Configuration de production invalide : [users] doit être défini dans les secrets.")
-    return DEMO_USERS
+    if demo_enabled(secrets, environment):
+        return DEMO_USERS
+    raise RuntimeError(
+        "Aucun compte configuré et démonstration non activée. Définissez "
+        "[users] dans .streamlit/secrets.toml, ou activez explicitement la "
+        "démonstration (données fictives uniquement) avec APP_ENV=demo ou "
+        "ALLOW_DEMO_USERS=true.")
 
 
 def authenticate(users: dict, username: str, password: str) -> str | None:
@@ -90,6 +120,17 @@ def authenticate(users: dict, username: str, password: str) -> str | None:
 
 def can(role: str | None, permission: str) -> bool:
     return permission in ROLES.get(role or "", set())
+
+
+def require(role: str | None, permission: str) -> None:
+    """Garde côté logique métier : lève PermissionError si le rôle n'a pas
+    la permission. À appeler avant toute opération sensible (import,
+    export, sauvegarde, restauration, validations, décisions, paramétrage),
+    jamais se contenter de masquer un bouton dans l'interface."""
+    if not can(role, permission):
+        raise PermissionError(
+            f"Opération refusée : le rôle {role or 'non connecté'!r} "
+            f"n'a pas la permission {permission!r}.")
 
 
 # --- Protection contre les tentatives répétées et expiration de session ---

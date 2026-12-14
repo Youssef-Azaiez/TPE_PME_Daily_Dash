@@ -15,9 +15,18 @@ Prototype personnel pour tests sur données fictives. Ce dépôt n'est ni un Saa
 ## Authentification actuelle
 
 - PBKDF2-HMAC-SHA256 à 600 000 itérations pour les nouveaux hashes ; compatibilité avec les anciens hashes à 200 000.
-- Comptes fictifs disponibles uniquement hors production.
-- En `APP_ENV=production`, l'application échoue si aucun compte n'est fourni via les secrets.
-- Rôles simples : admin, user, viewer.
+- Comptes fictifs jamais actifs par défaut : activation explicite
+  `APP_ENV=demo` ou `ALLOW_DEMO_USERS=true`, données fictives uniquement,
+  avertissement affiché à la connexion.
+- Sans comptes en secrets ni activation démo, le démarrage échoue
+  (fail-closed), y compris en `APP_ENV=production`.
+- Matrice de rôles : admin gestion complète (import/export, paramétrage,
+  utilisateurs, sauvegarde/restauration, salariés, historique) ; user
+  modules autorisés et gestion opérationnelle (import, validations,
+  décisions), sans sauvegarde, restauration, export ni paramètres
+  sensibles ; viewer consultation uniquement, aucune modification.
+- Chaque opération sensible est contrôlée côté logique métier par une
+  garde `require()` testée, pas seulement masquée dans l'interface.
 - Le verrouillage et le journal sont conservés dans la session Streamlit : ils peuvent disparaître au redémarrage ou être contournés par une nouvelle session.
 - Pas de MFA ni de fournisseur d'identité.
 

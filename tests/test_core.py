@@ -139,7 +139,7 @@ def test_health_and_delta():
 
 def test_auth_roles():
     from auth import authenticate, can, load_users
-    users = load_users()
+    users = load_users(environment="demo")  # démo explicite, jamais par défaut (lot F)
     assert authenticate(users, "admin", "admin-demo") == "admin"
     assert authenticate(users, "admin", "mauvais") is None
     assert can("admin", "salaries") and not can("user", "salaries")
