@@ -86,7 +86,7 @@ utilisateur.
 - `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
 - `backup.py` — sauvegarde et restauration locales JSON avec SHA-256.
 - `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
-- `tests/` — 100 tests unitaires.
+- `tests/` — 102 tests unitaires.
 
 ## Lancer en local
 
@@ -162,7 +162,7 @@ modules réels, le centre de notifications priorise factures en retard,
 filtres transversaux (période, chantier, client, fournisseur, statut,
 catégorie) s'appliquent au dirigeant et aux notifications.
 
-Qualité : 100 tests unitaires (`pytest tests/ -q`), `ruff check .`,
+Qualité : 102 tests unitaires (`pytest tests/ -q`), `ruff check .`,
 `bandit -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py security.py -ll`
 (0 high, 0 medium), compilation Python vérifiée.
 

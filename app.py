@@ -22,6 +22,7 @@ from btp import (achats_analysis, documents_analysis, normalize_btp,
                  sous_traitants_analysis, supplier_due)
 from backup import build_backup, frame_to_records, read_backup, restore_datasets
 from dashboard import apply_cross_filters, executive_dashboard, notifications
+from formatting import fmt_eur, format_frame
 from security import purge_session, safe_error_message, validate_upload, MAX_BACKUP_BYTES
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
@@ -78,70 +79,11 @@ def demo_banner():
     st.caption("🧪 Données de démonstration fictives — importez vos fichiers pour vos données réelles.")
 
 
-# --- Formatage des montants au format français ---
-def fmt_eur(value) -> str:
-    """Montant au format français : espace insécable, virgule, € après."""
-    return f"{value:,.0f} €".replace(",", "\u202f")
 st.caption("Mode personnel de test : privilégiez les données fictives. Les fichiers sont transmis au serveur qui exécute l'application pour être traités en mémoire ; ne considérez pas cet hébergement de démonstration comme adapté aux données bancaires ou RH sensibles.")
 
-LABELS = {
-    "month": "Mois", "encaissements": "Encaissements (€)", "decaissements": "Décaissements (€)",
-    "net": "Flux net (€)", "solde_cumule": "Solde cumulé (€)", "category": "Catégorie",
-    "total": "Total (€)", "operations": "Opérations", "counterparty": "Contrepartie",
-    "amount": "Montant (€)", "date": "Date", "account": "Compte",
-    "horizon_jours": "Horizon (jours)", "flux_net_mensuel_moyen": "Flux net mensuel moyen (€)",
-    "encaissements_attendus": "Encaissements attendus (€)", "solde_projete": "Solde projeté (€)",
-    "semaine": "Semaine", "debut": "Début de semaine", "encaissements_moyens": "Encaissements moyens (€)",
-    "decaissements_moyens": "Décaissements moyens (€)", "factures_a_echoir": "Factures à échoir (€)",
-    "flux_net": "Flux net (€)", "paie_programmee": "Paie programmée (€)",
-    "months": "Mois de présence", "monthly_avg": "Moyenne mensuelle (€)",
-    "last_amount": "Dernier mois (€)", "variation_pct": "Écart vs moyenne (%)",
-    "client": "Client", "invoice": "Facture", "due_date": "Échéance", "status": "Statut",
-    "days_late": "Jours de retard", "factures": "Factures", "rapprochee": "Rapprochée",
-    "montant_initial": "Montant initial (€)", "montant_declare_regle": "Déjà déclaré réglé (€)",
-    "montant_encaisse": "Encaissé banque (€)", "montant_regle": "Total réglé (€)",
-    "solde_restant": "Solde restant (€)", "statut_libelle": "Rapprochement",
-    "date_encaissement": "Date d'encaissement", "salarie": "Salarié", "niveau": "Niveau",
-    "anomalie": "Anomalie", "alerte": "Alerte", "echeance": "Échéance",
-    "nom": "Nom", "prenom": "Prénom", "poste": "Poste", "contrat": "Contrat",
-    "date_entree": "Date d'entrée", "date_fin": "Date de fin",
-    "salaire_brut": "Salaire brut (€)", "salaire_net": "Salaire net (€)",
-    "date_audit": "Date", "heure_exacte": "Heure exacte", "utilisateur": "Utilisateur",
-    "role": "Rôle", "action": "Action", "detail": "Détail",
-    "poste_depense": "Poste de dépense", "moyenne_mensuelle": "Moyenne mensuelle (€)",
-    "dernier_mois": "Dernier mois (€)", "tendance_pct": "Tendance vs moyenne (%)",
-    "echeance_libelle": "Échéance", "categorie": "Catégorie", "date_echeance": "Date",
-    "montant_estime": "Montant estimé (€)", "statut_echeance": "Statut",
-    "demande": "Demande", "demandeur": "Demandeur", "montant_demande": "Montant (€)",
-    "date_demande": "Date de demande", "valideur": "À valider par",
-    "entite": "Entité", "documents_presents": "Documents présents",
-    "documents_requis": "Documents requis", "completude_pct": "Complétude (%)",
-    "manquants": "Documents manquants", "type": "Type", "statut_caution": "Statut",
-    "commande": "Commandé (€)", "livre": "Livré (€)", "facture_achat": "Facturé (€)",
-    "paye": "Payé (€)", "reste_a_payer": "Reste à payer (€)",
-    "montant_du": "Montant dû (€)", "retard_max_jours": "Retard max (jours)",
-    "niveau_relance": "Niveau", "prochaine_action": "Prochaine action",
-    "chantier": "Chantier", "marche": "Marché (€)", "facture_ch": "Facturé (€)",
-    "encaisse": "Encaissé (€)", "retenue": "Retenue de garantie (€)",
-    "avancement": "Avancement (%)", "reste_a_facturer": "Reste à facturer (€)",
-    "reste_a_encaisser": "Reste à encaisser (€)", "tresorerie_bloquee": "Trésorerie bloquée (€)",
-    "pct_facture": "Facturé (%)",
-    "nir": "NIR (masqué)", "iban": "IBAN (masqué)", "mediane_categorie": "Médiane catégorie (€)",
-}
-
-
-# --- Affichage des tableaux : en-têtes français, montants et dates formatés ---
 def show(frame):
-    """Affiche un tableau propre : en-têtes français, euros arrondis, dates lisibles."""
-    out = frame.copy().reset_index(drop=True)
-    for col in out.columns:
-        if pd.api.types.is_datetime64_any_dtype(out[col]):
-            out[col] = out[col].dt.strftime("%d/%m/%Y")
-        elif pd.api.types.is_float_dtype(out[col]):
-            out[col] = out[col].map(
-                lambda v: f"{v:,.2f}".replace(",", " ").replace(".", ",") if pd.notna(v) else "")
-    out = out.rename(columns=LABELS)
-    st.dataframe(out, width="stretch", hide_index=True)
+    """Affiche un tableau formaté (logique pure dans formatting.py)."""
+    st.dataframe(format_frame(frame), width="stretch", hide_index=True)
 
 
 # --- Journalisation des actions : session et base permanente si configurée ---
@@ -156,6 +98,18 @@ def audit(action, detail=""):
 
 
 rules = load_rules()
+
+
+@st.cache_data(show_spinner=False)
+def _demo_datasets():
+    """Jeux de démonstration lus une seule fois par processus (lot H)."""
+    return (preprocess(pd.read_csv(DATA_DIR / "demo_transactions.csv"), rules),
+            preprocess_invoices(pd.read_csv(DATA_DIR / "demo_invoices.csv")),
+            preprocess_employees(pd.read_csv(DATA_DIR / "demo_employees.csv", dtype=str)),
+            preprocess_chantiers(pd.read_csv(DATA_DIR / "demo_chantiers.csv")),
+            pd.read_csv(DATA_DIR / "demo_clients.csv"),
+            pd.read_csv(DATA_DIR / "demo_suppliers.csv"),
+            pd.read_csv(DATA_DIR / "demo_chantier_costs.csv"))
 
 # --- Connexion sécurisée et droits d'accès ---
 try:
@@ -313,13 +267,8 @@ elif demo or st.session_state.get("demo"):
     if not st.session_state.get("demo"):
         audit("Lancement de la démonstration")
     st.session_state["demo"] = True
-    df = preprocess(pd.read_csv(DATA_DIR / "demo_transactions.csv"), rules)
-    invoices = preprocess_invoices(pd.read_csv(DATA_DIR / "demo_invoices.csv"))
-    employees = preprocess_employees(pd.read_csv(DATA_DIR / "demo_employees.csv", dtype=str))
-    chantiers = preprocess_chantiers(pd.read_csv(DATA_DIR / "demo_chantiers.csv"))
-    clients = pd.read_csv(DATA_DIR / "demo_clients.csv")
-    suppliers = pd.read_csv(DATA_DIR / "demo_suppliers.csv")
-    chantier_costs = pd.read_csv(DATA_DIR / "demo_chantier_costs.csv")
+    df, invoices, employees, chantiers, clients, suppliers, chantier_costs = (
+        frame.copy() for frame in _demo_datasets())
     st.info("Démonstration avec des données 100 % fictives, générées pour l'exemple.")
 
 if employees_file is not None:
