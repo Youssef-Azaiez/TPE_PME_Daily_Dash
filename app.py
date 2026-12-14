@@ -1,4 +1,4 @@
-"""Dashboard intelligent de trésorerie pour PME.
+"""TPE PME Daily Dash : pilotage trésorerie et gestion pour PME.
 
 Importez un export bancaire Excel ou CSV, ou lancez la démonstration
 avec des données entièrement fictives.
@@ -31,6 +31,7 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 
+# --- Configuration de la page et identité visuelle (logo, thème, styles) ---
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
 st.markdown("""<div style="display:flex;align-items:center;gap:16px;margin:4px 0 2px 0">
 <svg width="58" height="58" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Logo TPE PME Daily Dash">
@@ -64,6 +65,7 @@ h1 { font-weight: 900; letter-spacing: -.02em; }
 </style>""", unsafe_allow_html=True)
 
 
+# --- Formatage des montants au format français ---
 def fmt_eur(value) -> str:
     """Montant au format français : espace insécable, virgule, € après."""
     return f"{value:,.0f} €".replace(",", "\u202f")
@@ -112,6 +114,7 @@ LABELS = {
 }
 
 
+# --- Affichage des tableaux : en-têtes français, montants et dates formatés ---
 def show(frame):
     """Affiche un tableau propre : en-têtes français, euros arrondis, dates lisibles."""
     out = frame.copy().reset_index(drop=True)
@@ -125,6 +128,7 @@ def show(frame):
     st.dataframe(out, width="stretch", hide_index=True)
 
 
+# --- Journalisation des actions : session et base permanente si configurée ---
 def audit(action, detail=""):
     if st.session_state.get("username"):
         entries = log_action(st.session_state.setdefault("audit", []),
@@ -231,6 +235,7 @@ with st.sidebar:
         "Formats acceptés : CSV et XLSX. Les anciens fichiers XLS doivent être convertis."
     )
 
+# --- Lecture sécurisée des fichiers importés (taille et format contrôlés) ---
 def read_table(file):
     """Lit un fichier contrôlé, avec limite de taille et extension explicite."""
     if getattr(file, "size", 0) > 10 * 1024 * 1024:
@@ -406,6 +411,7 @@ tab_hist = tabs.get("🕘 Historique")
 tab_ech = tabs.get("📅 Échéances")
 tab_ops = tabs.get("🏢 Clients & fournisseurs")
 
+# --- Onglet Dirigeant : synthèse, point bas, alertes ---
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
     ex = executive_summary(df, unpaid_invoices, employees, opening_balance=opening_balance)
@@ -444,6 +450,7 @@ with tab_dir:
     else:
         st.success("✅ Aucune alerte : trésorerie saine sur l'horizon de prévision.")
 
+# --- Onglet Flux mensuels : encaissements, décaissements, solde cumulé ---
 with tab_flux:
     end_exclusive = pd.Timestamp(date_range[1]) + pd.Timedelta(days=1)
     period_transactions = df[(df["date"] >= start) & (df["date"] < end_exclusive)]
@@ -468,6 +475,7 @@ with tab_flux:
     st.altair_chart((bars + line).properties(height=380), width="stretch")
     show(monthly)
 
+# --- Onglet Catégories : répartition des charges et produits ---
 with tab_cat:
     cats = by_category(filtered)
     chart = alt.Chart(cats).mark_bar().encode(
@@ -488,6 +496,7 @@ with tab_cat:
                         width="stretch")
     show(cats.drop(columns="abs_total")[["category", "total", "operations"]])
 
+# --- Onglet Contreparties : principaux clients et fournisseurs ---
 with tab_top:
     top = top_counterparties(filtered, n=10)
     top_chart = alt.Chart(top).mark_bar(cornerRadiusEnd=4).encode(
@@ -499,6 +508,7 @@ with tab_top:
                     width="stretch")
     show(top.drop(columns="abs_total")[["counterparty", "total", "operations", "category"]])
 
+# --- Onglet Prévision : 13 semaines, scénarios, charges récurrentes, anomalies ---
 if tab_prev is not None:
   with tab_prev:
     st.subheader("Prévision de trésorerie")
@@ -546,6 +556,7 @@ if tab_prev is not None:
     else:
         st.success("Aucune opération inhabituelle détectée.")
 
+# --- Onglet Impayés : rapprochement, relances, plan de recouvrement ---
 if tab_imp is not None:
   with tab_imp:
     if invoices is None:
@@ -586,6 +597,7 @@ if tab_imp is not None:
                                    file_name=f"relance-{client}.txt",
                                    key=f"relance-{client}")
 
+# --- Onglet Salariés : fiches, contrôles, masse salariale, alertes contrats ---
 if tab_sal is not None:
     with tab_sal:
         if employees is None:
@@ -627,6 +639,7 @@ if tab_sal is not None:
             display["iban"] = display["iban"].astype(str).str.replace(r"^(.{4}).*(.{4})$", r"\1 **** **** \2", regex=True)
             show(display)
 
+# --- Onglet Chantiers : budgets, documents, cautions, sous-traitants ---
 if tab_ch is not None:
     with tab_ch:
         if chantiers is None:
@@ -667,6 +680,7 @@ if tab_ch is not None:
                  "reste_a_facturer", "reste_a_encaisser", "client", "marche", "facture_ch",
                  "encaisse", "retenue", "avancement", "pct_facture"]])
 
+# --- Onglet Historique : actions par utilisateur, horodatées à la seconde ---
 if tab_hist is not None:
     with tab_hist:
         st.subheader("Historique des actions par utilisateur")
@@ -690,6 +704,7 @@ if tab_hist is not None:
         else:
             st.info("Aucune action enregistrée pour le moment.")
 
+# --- Onglet Échéances : obligations administratives, dépenses bureau, validations ---
 if tab_ech is not None:
     with tab_ech:
         st.subheader("📅 Échéances administratives")
@@ -721,6 +736,7 @@ if tab_ech is not None:
         else:
             show(queue)
 
+# --- Onglet Transactions : détail filtrable et export ---
 with tab_data:
     show(filtered.sort_values("date", ascending=False))
     if can(role, "impayes"):
@@ -730,6 +746,7 @@ with tab_data:
     else:
         st.caption("Export réservé aux rôles user et admin.")
 
+# --- Onglet Clients et fournisseurs : répertoires et contrôle qualité ---
 if tab_ops is not None:
     with tab_ops:
         st.subheader("Répertoire clients et fournisseurs")
