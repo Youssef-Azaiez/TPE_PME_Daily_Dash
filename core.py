@@ -31,6 +31,16 @@ COLUMN_ALIASES = {
 }
 
 
+# Colonnes facultatives d'un export bancaire : compte et référence source.
+# Elles servent uniquement à identifier chaque transaction de façon stable.
+OPTIONAL_TX_ALIASES = {
+    "account": ["compte bancaire", "compte", "account", "nom du compte"],
+    "source_ref": ["reference operation", "reference de l'operation",
+                   "identifiant operation", "id operation",
+                   "numero operation", "transaction id", "reference", "ref"],
+}
+
+
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFKD", str(text))
     text = "".join(c for c in text if not unicodedata.combining(c))
@@ -141,7 +151,16 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
         if col is None:
             raise KeyError(f"Colonne introuvable pour « {target} » (attendu : {', '.join(aliases)})")
         mapping[col] = target
-    df = df.rename(columns=mapping)[["counterparty", "amount", "date"]]
+    for target, aliases in OPTIONAL_TX_ALIASES.items():
+        col = _find_column(df, aliases)
+        if col is not None and col not in mapping:
+            mapping[col] = target
+    df = df.rename(columns=mapping)
+    keep = ["counterparty", "amount", "date"] + [c for c in OPTIONAL_TX_ALIASES if c in df.columns]
+    df = df[keep]
+    for col in OPTIONAL_TX_ALIASES:
+        if col in df.columns:
+            df[col] = df[col].fillna("").astype(str).str.strip()
     raw_amount, raw_date = df["amount"].copy(), df["date"].copy()
     df["counterparty"] = df["counterparty"].fillna("").astype(str).str.strip()
     df["amount"] = raw_amount.map(parse_amount)
@@ -170,7 +189,8 @@ def preprocess(df: pd.DataFrame, rules: dict | None = None) -> pd.DataFrame:
     df["date"] = pd.to_datetime(df["date"])
     df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
     df["category"] = df["category"].astype(str) if len(df) else pd.Series(dtype=str, index=df.index)
-    out = df.sort_values("date").reset_index(drop=True)
+    out = df.sort_values("date", kind="stable").reset_index(drop=True)
+    out = assign_transaction_ids(out, force=True)
     out.attrs["rejected_rows"] = rejected.reset_index(drop=True).to_dict("records")
     return out
 
@@ -309,7 +329,8 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
         df["montant_declare_regle"] = df["paid_amount"].clip(upper=df["montant_initial"]).round(2)
         df["amount"] = (df["amount"] - df["paid_amount"]).clip(lower=0).round(2)
         df = df[df["amount"] > 0].copy()
-    return df.drop(columns=["paid_amount"], errors="ignore").reset_index(drop=True)
+    out = df.drop(columns=["paid_amount"], errors="ignore").reset_index(drop=True)
+    return assign_invoice_ids(out, force=True)
 
 def overdue_summary(invoices: pd.DataFrame, today=None) -> dict:
     today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
@@ -384,7 +405,10 @@ def merge_accounts(frames: dict[str, pd.DataFrame], rules: dict | None = None) -
         parts.append(part)
     if not parts:
         raise ValueError("Aucun compte à consolider")
-    out = pd.concat(parts, ignore_index=True).sort_values("date").reset_index(drop=True)
+    out = pd.concat(parts, ignore_index=True).sort_values("date", kind="stable").reset_index(drop=True)
+    # Le compte fait partie de l'identité : recalcul après consolidation,
+    # deux opérations identiques sur deux comptes restent distinctes.
+    out = assign_transaction_ids(out, force=True)
     out.attrs["rejected_rows"] = rejected
     return out
 
@@ -398,50 +422,189 @@ STATUTS_RAPPROCHEMENT = {
 }
 
 
+def _id_part(value) -> str:
+    """Fragment d'identifiant lisible, insensible casse/accents, sans séparateur."""
+    return normalize(value).replace("|", "/").strip()
+
+
+def _date_part(value) -> str:
+    return pd.Timestamp(value).strftime("%Y-%m-%d") if pd.notna(value) else ""
+
+
+def _amount_part(value) -> str:
+    try:
+        return f"{round(float(value), 2):.2f}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def _transaction_base(row) -> str:
+    """Identité déterministe d'une transaction, compte toujours inclus.
+
+    Référence source si l'export en fournit une, sinon
+    compte + date + montant + contrepartie. Jamais d'aléatoire : le même
+    fichier réimporté retrouve les mêmes identifiants.
+    """
+    account = _id_part(row.get("account", ""))
+    ref = _id_part(row.get("source_ref", "")).replace(" ", "")
+    if ref:
+        return f"txref:{account}|{ref}"
+    return (f"tx:{account}|{_date_part(row.get('date'))}|"
+            f"{_amount_part(row.get('amount'))}|{_id_part(row.get('counterparty', ''))}")
+
+
+def _with_occurrences(bases: list) -> list:
+    """Suffixe #2, #3… aux occurrences suivantes d'une même base.
+
+    Deux lignes strictement identiques (même compte, même jour, même
+    montant, même contrepartie, sans référence) restent ainsi distinctes,
+    de façon déterministe à ordre de fichier égal.
+    """
+    seen, out = {}, []
+    for base in bases:
+        seen[base] = seen.get(base, 0) + 1
+        out.append(base if seen[base] == 1 else f"{base}#{seen[base]}")
+    return out
+
+
+def assign_transaction_ids(df: pd.DataFrame, force: bool = False) -> pd.DataFrame:
+    """Attribue un identifiant unique et stable à chaque transaction.
+
+    Sans ``force``, des identifiants déjà présents et uniques (sauvegarde
+    restaurée) sont conservés tels quels ; des doublons d'identifiant sont
+    désambiguïsés par occurrence, jamais fusionnés.
+    """
+    out = df.copy()
+    if not len(out):
+        if "transaction_id" not in out.columns:
+            out["transaction_id"] = pd.Series(dtype=str, index=out.index)
+        return out
+    existing = [str(v).strip() for v in out.get("transaction_id", [""] * len(out))]
+    existing = ["" if v.lower() in ("nan", "none", "<na>") else v for v in existing]
+    if not force and all(existing):
+        out["transaction_id"] = _with_occurrences(existing)
+        return out
+    bases = [_transaction_base(row) for _, row in out.iterrows()]
+    out["transaction_id"] = _with_occurrences(bases)
+    return out
+
+
+def _invoice_base(row) -> str:
+    """Identité déterministe d'une facture, client toujours inclus.
+
+    Avec référence : client + référence (deux clients peuvent réutiliser
+    le même numéro). Sans référence : client + échéance + émission +
+    montant initial + déjà réglé déclaré, jamais client + échéance seuls.
+    """
+    client = _id_part(row.get("client", ""))
+    ref = _id_part(row.get("invoice", "")).replace(" ", "")
+    if ref:
+        return f"facture:{client}|ref:{ref}"
+    declared = row.get("montant_declare_regle") or 0.0
+    initial = row.get("montant_initial")
+    if initial is None or (isinstance(initial, float) and math.isnan(initial)):
+        try:
+            initial = float(row.get("amount") or 0.0) + float(declared or 0.0)
+        except (TypeError, ValueError):
+            initial = 0.0
+    return (f"facture:{client}|sansref:{_date_part(row.get('due_date'))}|"
+            f"{_date_part(row.get('issue_date'))}|{_amount_part(initial)}|"
+            f"{_amount_part(declared)}")
+
+
+def assign_invoice_ids(df: pd.DataFrame, force: bool = False) -> pd.DataFrame:
+    """Attribue un identifiant unique et stable à chaque facture.
+
+    Deux factures indiscernables reçoivent des occurrences distinctes
+    (#2…) ; leur collision de base reste détectable par le rapprochement,
+    qui les soumet alors à validation manuelle au lieu de choisir seul.
+    """
+    out = df.copy()
+    if not len(out):
+        if "invoice_id" not in out.columns:
+            out["invoice_id"] = pd.Series(dtype=str, index=out.index)
+        return out
+    existing = [str(v).strip() for v in out.get("invoice_id", [""] * len(out))]
+    existing = ["" if v.lower() in ("nan", "none", "<na>") else v for v in existing]
+    if not force and all(existing):
+        out["invoice_id"] = _with_occurrences(existing)
+        return out
+    out["invoice_id"] = _with_occurrences([_invoice_base(row) for _, row in out.iterrows()])
+    return out
+
+
 def invoice_key(row) -> str:
     """Identifiant stable d'une facture pour les décisions manuelles."""
+    existing = str(row.get("invoice_id", "") or "").strip()
+    if existing and existing.lower() not in ("nan", "none", "<na>"):
+        return existing
+    return _invoice_base(row)
+
+
+def _legacy_invoice_key(row) -> str:
+    """Ancienne clé (avant lot 1) : uniquement pour relire les décisions
+    sauvegardées, et seulement si elle désigne une seule facture."""
     ref = str(row.get("invoice", "") or "").strip()
     if ref:
         return f"ref:{normalize(ref).replace(' ', '')}"
-    due = row.get("due_date")
-    due_txt = pd.Timestamp(due).strftime("%Y-%m-%d") if pd.notna(due) else ""
-    return f"client:{normalize(row.get('client', ''))}|{due_txt}"
+    return f"client:{normalize(row.get('client', ''))}|{_date_part(row.get('due_date'))}"
 
 
-def credit_key(date, montant, contrepartie) -> str:
-    """Identifiant stable d'un encaissement pour les décisions manuelles."""
-    date_txt = pd.Timestamp(date).strftime("%Y-%m-%d") if pd.notna(date) else ""
-    return f"{date_txt}|{round(float(montant), 2):.2f}|{normalize(contrepartie)}"
+def credit_key(date, montant, contrepartie, account: str = "",
+               source_ref: str = "", transaction_id: str = "") -> str:
+    """Identifiant stable d'un encaissement, compte bancaire inclus."""
+    if transaction_id:
+        return str(transaction_id)
+    return _transaction_base({"account": account, "source_ref": source_ref,
+                              "date": date, "amount": montant,
+                              "counterparty": contrepartie})
+
+
+def _legacy_credit_key(date, montant, contrepartie) -> str:
+    """Ancienne clé sans compte (avant lot 1) : relecture des décisions
+    sauvegardées uniquement si elle désigne un seul encaissement."""
+    return f"{_date_part(date)}|{_amount_part(montant)}|{normalize(contrepartie)}"
 
 
 def make_decision(action: str, facture: str, date, montant, contrepartie,
-                  motif: str = "") -> dict:
+                  motif: str = "", account: str = "", source_ref: str = "",
+                  transaction_id: str = "") -> dict:
     """Décision manuelle de rapprochement, sérialisable en JSON (sauvegarde).
 
     action : « affecter » (valider le candidat pour cette facture),
     « desaffecter » (corriger une affectation automatique erronée),
     « rejeter » (ne plus proposer ce candidat pour cette facture).
+    L'encaissement est désigné par son identifiant de transaction
+    (compte inclus) dès qu'il est connu.
     """
     if action not in ("affecter", "desaffecter", "rejeter"):
         raise ValueError(f"Action de rapprochement inconnue : {action}")
     return {"action": action, "facture": facture,
-            "encaissement": credit_key(date, montant, contrepartie),
-            "date": pd.Timestamp(date).strftime("%Y-%m-%d") if pd.notna(date) else "",
+            "encaissement": credit_key(date, montant, contrepartie, account,
+                                       source_ref, transaction_id),
+            "date": _date_part(date),
             "montant": round(float(montant), 2),
-            "contrepartie": str(contrepartie), "motif": motif}
+            "contrepartie": str(contrepartie), "motif": motif,
+            "compte": str(account or ""), "reference_source": str(source_ref or "")}
 
 
 def decisions_to_json(decisions) -> list:
-    """Structure de décisions prête pour la sauvegarde locale (lot E)."""
+    """Structure de décisions prête pour la sauvegarde locale."""
     return [dict(d) for d in (decisions or [])]
 
 
 def decisions_from_json(data) -> list:
-    """Relit des décisions sauvegardées, en ignorant les entrées invalides."""
+    """Relit des décisions sauvegardées, en ignorant les entrées invalides.
+
+    Les anciennes décisions (clés sans compte, sauvegardes V1/V2) sont
+    conservées telles quelles : le rapprochement ne les applique que si
+    elles désignent sans ambiguïté une facture et un encaissement.
+    """
     out = []
     for d in data or []:
         if isinstance(d, dict) and d.get("action") in ("affecter", "desaffecter", "rejeter") \
-                and d.get("facture") and d.get("encaissement"):
+                and isinstance(d.get("facture"), str) and d.get("facture") \
+                and isinstance(d.get("encaissement"), str) and d.get("encaissement"):
             out.append(dict(d))
     return out
 
@@ -452,79 +615,148 @@ def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
                    fenetre_apres_jours: int = 365) -> pd.DataFrame:
     """Rapproche les factures des encaissements, paiements partiels inclus.
 
-    Règles fondamentales :
-    - un encaissement n'est jamais comptabilisé deux fois (affecté à une
-      seule facture, ou réservé comme candidat à vérifier) ;
-    - plusieurs encaissements peuvent solder une facture, plusieurs
-      factures d'un même client sont traitées par échéance croissante,
-      les montants exacts d'abord ;
-    - un encaissement supérieur au solde restant, ou pouvant solder
-      plusieurs factures identiques du même client, n'est pas affecté
-      automatiquement : statut « À vérifier », candidat listé dans
-      paiements_a_rapprocher, validation manuelle requise. Un
-      rapprochement approximatif n'est pas une validation comptable ;
-    - le montant déjà déclaré réglé dans le fichier factures réduit le
-      restant dû sans consommer d'encaissement bancaire ;
-    - une facture en litige (statut fourni) n'est jamais rapprochée
-      automatiquement ;
-    - contrôle chronologique : un encaissement antérieur à la date
-      d'émission de la facture, ou éloigné de l'échéance de plus de
-      fenetre_avant_jours avant / fenetre_apres_jours après, n'est jamais
-      affecté automatiquement : candidat « À vérifier » avec motif ;
-    - décisions manuelles (voir make_decision) : « affecter » valide un
-      candidat pour une facture précise, « desaffecter » corrige une
-      affectation automatique, « rejeter » écarte un candidat. Aucun
-      rapprochement n'est irréversible : changer la décision suffit.
+    Garanties d'identité et d'affectation (lot 1) :
+    - chaque transaction porte un identifiant stable incluant le compte
+      (voir assign_transaction_ids) : deux opérations identiques sur deux
+      comptes, ou deux occurrences identiques sur le même compte, ne
+      partagent jamais un identifiant ;
+    - chaque facture porte un identifiant stable incluant le client et,
+      à défaut de référence, échéance/émission/montants (voir
+      assign_invoice_ids) ; deux factures indiscernables sont signalées
+      en collision et soumises à validation, jamais choisies au hasard ;
+    - une transaction n'est jamais affectée au-delà de son montant
+      disponible, toutes factures confondues : une affectation, manuelle
+      ou automatique, est plafonnée au minimum du disponible et du solde
+      restant, l'excédent éventuel est signalé en trop-perçu et reste
+      disponible pour une autre facture ;
+    - une facture soldée ne reçoit plus aucun paiement, même manuel :
+      la décision est ignorée et signalée ;
+    - les décisions manuelles sont validées avant application (facture
+      et encaissement retrouvés sans ambiguïté, solde et disponible
+      suffisants) ; rejet et désaffectation ne visent que le couple
+      facture/transaction désigné ;
+    - compatibilité : une ancienne décision (clés sans compte/client)
+      n'est appliquée que si elle désigne exactement une facture et un
+      encaissement ; ambiguë, elle n'est appliquée à aucun et les
+      factures concernées sont signalées « À vérifier ».
 
-    Colonnes ajoutées : montant_initial, montant_declare_regle,
-    montant_encaisse (banque), montant_regle (déclaré + banque),
-    solde_restant, paiements (historique affecté),
-    paiements_a_rapprocher (candidats à vérifier),
-    statut_rapprochement (code) et statut_libelle (français).
+    Autres règles inchangées : paiements partiels et multiples, montants
+    exacts d'abord par échéance croissante, encaissement supérieur au
+    restant ou pouvant solder plusieurs factures réservé « À vérifier »
+    sans être compté, déjà-réglé déclaré préservé, litige jamais
+    rapproché automatiquement, contrôle chronologique (émission et
+    fenêtre autour de l'échéance) avec motif explicite.
+
+    Colonnes ajoutées : identifiant_facture, collision_identifiant,
+    alertes_rapprochement, montant_initial, montant_declare_regle,
+    montant_encaisse (banque, plafonné au dû), montant_regle,
+    solde_restant (jamais négatif), paiements (avec transaction_id,
+    compte, excédent éventuel), paiements_a_rapprocher (candidats avec
+    transaction_id et compte), statut_rapprochement, statut_libelle.
     """
     generic = {"client", "sarl", "sas", "sasu", "eurl", "sa", "sci", "entreprise", "societe", "groupe"}
 
     def tokens(value) -> set:
         return {t for t in normalize(value).split() if len(t) > 2} - generic
 
-    credits = transactions[transactions["amount"] > 0].copy() if len(transactions) else transactions.copy()
-    credits["used"] = False
-    credit_tokens = {idx: tokens(tx["counterparty"]) for idx, tx in credits.iterrows()}
-    credit_ref = {idx: normalize(tx["counterparty"]).replace(" ", "") for idx, tx in credits.iterrows()}
+    tx = assign_transaction_ids(transactions) if len(transactions) else transactions.copy()
+    credits = tx[tx["amount"] > 0].copy() if len(tx) else tx.copy()
+    if "transaction_id" not in credits.columns:
+        credits["transaction_id"] = pd.Series(dtype=str, index=credits.index)
+    credits["montant_disponible"] = credits["amount"].astype(float).round(2) \
+        if len(credits) else pd.Series(dtype=float, index=credits.index)
+    reserved = set()  # candidats ambigus : réservés, comptés pour aucune facture
+    credit_tokens = {idx: tokens(row["counterparty"]) for idx, row in credits.iterrows()}
+    credit_ref = {idx: normalize(row["counterparty"]).replace(" ", "")
+                  for idx, row in credits.iterrows()}
+    credit_by_id = {row["transaction_id"]: idx for idx, row in credits.iterrows()}
+    legacy_credit_count = {}
+    for _, row in credits.iterrows():
+        key = _legacy_credit_key(row["date"], row["amount"], row["counterparty"])
+        legacy_credit_count[key] = legacy_credit_count.get(key, 0) + 1
 
-    inv_rows = list(invoices.iterrows())
-    # Allocation par échéance croissante, résultat rendu dans l'ordre d'origine.
+    inv_frame = assign_invoice_ids(invoices) if len(invoices) else invoices.copy()
+    if "invoice_id" not in inv_frame.columns:
+        inv_frame["invoice_id"] = pd.Series(dtype=str, index=inv_frame.index)
+    inv_rows = list(inv_frame.iterrows())
     order = sorted(range(len(inv_rows)),
                    key=lambda i: (pd.Timestamp(inv_rows[i][1]["due_date"])
                                   if pd.notna(inv_rows[i][1].get("due_date")) else pd.Timestamp.max, i))
+    base_count, legacy_inv_count = {}, {}
+    for _, inv in inv_rows:
+        base_count[_invoice_base(inv)] = base_count.get(_invoice_base(inv), 0) + 1
+        legacy_inv_count[_legacy_invoice_key(inv)] = \
+            legacy_inv_count.get(_legacy_invoice_key(inv), 0) + 1
+
     state = {}
     for pos in order:
         _, inv = inv_rows[pos]
         declared = round(float(inv.get("montant_declare_regle") or 0.0), 2)
         initial = round(float(inv.get("montant_initial") or (float(inv["amount"]) + declared)), 2)
-        remaining = round(float(inv["amount"]), 2)
         status_raw = normalize(inv.get("status", ""))
+        collision = base_count.get(_invoice_base(inv), 0) > 1
         state[pos] = {
-            "inv": inv, "declared": declared, "initial": initial,
-            "remaining": remaining, "payments": [], "candidates": [],
+            "pos": pos, "inv": inv, "declared": declared, "initial": initial,
+            "remaining": round(float(inv["amount"]), 2),
+            "payments": [], "candidates": [], "alertes": [],
             "tokens": tokens(inv["client"]),
             "ref": normalize(inv.get("invoice", "")).replace(" ", ""),
             "litige": any(w in status_raw for w in ("litige", "conteste", "contentieux")),
             "due": pd.Timestamp(inv["due_date"]) if pd.notna(inv.get("due_date")) else pd.NaT,
             "issue": pd.Timestamp(inv["issue_date"]) if pd.notna(inv.get("issue_date")) else pd.NaT,
-            "key": invoice_key(inv),
+            "key": invoice_key(inv), "legacy_key": _legacy_invoice_key(inv),
+            "collision": collision,
         }
+        if collision:
+            state[pos]["alertes"].append(
+                "Collision d'identifiant : une autre facture présente les mêmes "
+                "caractéristiques (client, référence ou échéance/montants) ; "
+                "validation manuelle requise, aucun choix automatique.")
 
+    # Décisions : la dernière pour un couple (facture, encaissement) gagne.
     decisions = decisions_from_json(decisions)
-    dec_by_pair = {(d["facture"], d["encaissement"]): d["action"] for d in decisions}
+    state_by_key = {st["key"]: st for st in state.values()}
+    legacy_state = {st["legacy_key"]: st for st in state.values()
+                    if legacy_inv_count.get(st["legacy_key"], 0) == 1}
+    ambiguous_legacy_invoices = {st["legacy_key"] for st in state.values()
+                                 if legacy_inv_count.get(st["legacy_key"], 0) > 1}
+
+    def resolve_state(facture_key):
+        if facture_key in state_by_key:
+            return state_by_key[facture_key]
+        return legacy_state.get(facture_key)  # None si ambigu ou inconnu
+
+    def resolve_credit(encaissement_key):
+        if encaissement_key in credit_by_id:
+            return credit_by_id[encaissement_key]
+        if legacy_credit_count.get(encaissement_key, 0) == 1:
+            for idx, row in credits.iterrows():
+                if _legacy_credit_key(row["date"], row["amount"],
+                                      row["counterparty"]) == encaissement_key:
+                    return idx
+        return None  # ambigu ou inconnu : jamais appliqué à plusieurs
+
+    # Couples résolus sans ambiguïté ; les décisions ambiguës sont signalées.
+    dec_by_pair = {}
+    for dec in decisions:
+        st, idx = resolve_state(dec["facture"]), resolve_credit(dec["encaissement"])
+        if st is None or idx is None:
+            if dec["facture"] in ambiguous_legacy_invoices:
+                for other in state.values():
+                    if other["legacy_key"] == dec["facture"]:
+                        other["alertes"].append(
+                            "Ancienne décision manuelle ambiguë (plusieurs factures "
+                            "partagent son ancienne clé) : non appliquée, à revalider.")
+            continue
+        dec_by_pair[(st["pos"], idx)] = dec["action"]
 
     def decision_for(st, idx):
-        tx = credits.loc[idx]
-        return dec_by_pair.get((st["key"], credit_key(tx["date"], tx["amount"],
-                                                      tx["counterparty"])))
+        return dec_by_pair.get((st["pos"], idx))
+
+    def available(idx) -> float:
+        return round(float(credits.loc[idx, "montant_disponible"]), 2)
 
     def chrono_motif(st, idx):
-        """None si la date est cohérente, sinon le motif de réserve."""
         date = pd.Timestamp(credits.loc[idx, "date"])
         if pd.isna(date):
             return "Date d'encaissement illisible"
@@ -542,104 +774,169 @@ def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
                         f"{fenetre_apres_jours} jours après)")
         return None
 
-    def add_candidate(st, idx, motif):
-        tx = credits.loc[idx]
-        key = (str(tx["date"]), round(float(tx["amount"]), 2), tx["counterparty"])
-        if any((str(c["date"]), c["montant"], c["contrepartie"]) == key
-               for c in st["candidates"]):
-            return
-        st["candidates"].append({"date": tx["date"],
-                                 "montant": round(float(tx["amount"]), 2),
-                                 "contrepartie": tx["counterparty"], "motif": motif})
-
     def matches(st, idx) -> bool:
         if st["tokens"] & credit_tokens[idx]:
             return True
         return bool(st["ref"]) and len(st["ref"]) > 3 and st["ref"] in credit_ref[idx]
 
-    def allocate(st, idx, manuel=False):
-        tx = credits.loc[idx]
-        amount = round(float(tx["amount"]), 2)
-        credits.loc[idx, "used"] = True
-        st["payments"].append({"date": tx["date"], "montant": amount,
-                               "contrepartie": tx["counterparty"],
-                               "manuel": manuel})
-        st["remaining"] = round(st["remaining"] - amount, 2)
+    def candidate_dict(idx, motif):
+        row = credits.loc[idx]
+        return {"date": row["date"], "montant": round(float(row["amount"]), 2),
+                "montant_disponible": available(idx),
+                "contrepartie": row["counterparty"], "motif": motif,
+                "transaction_id": row["transaction_id"],
+                "compte": str(row.get("account", "") or ""),
+                "reference_source": str(row.get("source_ref", "") or "")}
+
+    def add_candidate(st, idx, motif):
+        if any(c["transaction_id"] == credits.loc[idx, "transaction_id"]
+               for c in st["candidates"]):
+            return
+        st["candidates"].append(candidate_dict(idx, motif))
+
+    def allocate(st, idx, manuel=False) -> float:
+        """Affecte au plus le disponible et au plus le solde restant.
+
+        L'excédent d'un encaissement supérieur au dû est signalé en
+        trop-perçu et reste disponible ; le solde ne devient jamais
+        négatif et le total affecté d'une transaction ne dépasse jamais
+        son montant.
+        """
+        row = credits.loc[idx]
+        dispo, remaining = available(idx), round(st["remaining"], 2)
+        amount = round(min(dispo, remaining), 2)
+        if amount <= 0:
+            return 0.0
+        credits.loc[idx, "montant_disponible"] = round(dispo - amount, 2)
+        excedent = round(dispo - amount, 2) if amount >= remaining - tolerance else 0.0
+        st["payments"].append({
+            "date": row["date"], "montant": amount,
+            "montant_transaction": round(float(row["amount"]), 2),
+            "contrepartie": row["counterparty"], "manuel": manuel,
+            "transaction_id": row["transaction_id"],
+            "compte": str(row.get("account", "") or ""),
+            "reference_source": str(row.get("source_ref", "") or ""),
+            "excedent": excedent})
+        st["remaining"] = round(remaining - amount, 2)
+        if excedent > tolerance:
+            st["alertes"].append(
+                f"Trop-perçu : encaissement de {float(row['amount']):.2f} € supérieur "
+                f"au solde restant, excédent de {excedent:.2f} € non affecté à "
+                "cette facture (reste disponible).")
+        return amount
 
     active = [state[pos] for pos in order if not state[pos]["litige"]]
 
-    # Passe 0 : affectations manuelles validées explicitement. Elles priment
-    # sur l'automatique, y compris hors fenêtre chronologique ou au-delà du
-    # restant (trop-perçu signalé par un solde restant nul). Un encaissement
-    # déjà consommé par une autre décision n'est jamais réutilisé.
-    for st in active:
-        for idx in list(credits.index[~credits["used"]]):
-            if decision_for(st, idx) == "affecter" and matches(st, idx):
-                allocate(st, idx, manuel=True)
-
-    # Passe 1 : montants exacts. Si le même encaissement peut solder
-    # plusieurs factures du même client, il est réservé « à vérifier »
-    # pour chacune, comptabilisé pour aucune.
-    for st in active:
-        if st["remaining"] <= tolerance:
+    # Passe 0 : affectations manuelles, dans l'ordre des décisions,
+    # validées avant application. Une transaction déjà consommée, une
+    # facture soldée ou en litige, un couple rejeté/désaffecté ensuite :
+    # rien n'est appliqué, et le refus est signalé sur la facture.
+    for dec in decisions:
+        if dec["action"] != "affecter":
             continue
-        for idx in credits.index[~credits["used"]]:
-            amount = round(float(credits.loc[idx, "amount"]), 2)
-            if abs(amount - st["remaining"]) > tolerance or not matches(st, idx):
+        st, idx = resolve_state(dec["facture"]), resolve_credit(dec["encaissement"])
+        if st is None or idx is None or decision_for(st, idx) != "affecter":
+            continue
+        if st["litige"]:
+            st["alertes"].append("Décision manuelle ignorée : facture en litige.")
+        elif st["remaining"] <= tolerance:
+            st["alertes"].append(
+                "Décision manuelle ignorée : facture déjà soldée, "
+                "aucun nouveau paiement affecté.")
+        elif available(idx) <= tolerance:
+            st["alertes"].append(
+                "Décision manuelle ignorée : encaissement déjà affecté "
+                "en totalité à une autre facture.")
+        elif not matches(st, idx):
+            st["alertes"].append(
+                "Décision manuelle ignorée : l'encaissement ne correspond "
+                "ni au client ni à la référence de la facture.")
+        else:
+            allocate(st, idx, manuel=True)
+
+    def auto_candidates(st):
+        """Encaissements éligibles à l'automatique pour cette facture."""
+        for idx in credits.index:
+            if idx in reserved or available(idx) <= tolerance:
+                continue
+            if not matches(st, idx):
                 continue
             if decision_for(st, idx) in ("desaffecter", "rejeter"):
+                continue
+            yield idx
+
+    # Factures en collision d'identité : aucun choix automatique, les
+    # encaissements correspondants sont réservés et proposés à chacune.
+    collided = [st for st in active if st["collision"] and st["remaining"] > tolerance]
+    if collided:
+        for idx in credits.index:
+            if available(idx) <= tolerance:
+                continue
+            targets = [st for st in collided if matches(st, idx)
+                       and decision_for(st, idx) not in ("desaffecter", "rejeter")]
+            if targets:
+                reserved.add(idx)
+                for st in targets:
+                    add_candidate(st, idx,
+                                  "Factures indiscernables (collision d'identifiant) : "
+                                  "choisir manuellement la facture concernée")
+
+    # Passe 1 : montants exacts (sur le disponible). Si le même
+    # encaissement peut solder plusieurs factures, il est réservé
+    # « à vérifier » pour chacune, comptabilisé pour aucune.
+    for st in active:
+        if st["collision"] or st["remaining"] <= tolerance:
+            continue
+        for idx in auto_candidates(st):
+            if abs(available(idx) - st["remaining"]) > tolerance:
                 continue
             motif = chrono_motif(st, idx)
             if motif:
                 add_candidate(st, idx, motif)
                 continue
-            rivals = [o for o in active if o is not st and o["remaining"] > tolerance
-                      and abs(amount - o["remaining"]) <= tolerance and matches(o, idx)
-                      and chrono_motif(o, idx) is None
+            rivals = [o for o in active if o is not st and not o["collision"]
+                      and o["remaining"] > tolerance
+                      and abs(available(idx) - o["remaining"]) <= tolerance
+                      and matches(o, idx) and chrono_motif(o, idx) is None
                       and decision_for(o, idx) not in ("desaffecter", "rejeter")]
             if rivals:
-                credits.loc[idx, "used"] = True  # réservé, jamais compté deux fois
-                cand = {"date": credits.loc[idx, "date"], "montant": amount,
-                        "contrepartie": credits.loc[idx, "counterparty"],
-                        "motif": "Peut solder plusieurs factures du même client"}
-                st["candidates"].append(cand)
-                for rival in rivals:
-                    rival["candidates"].append(cand)
+                reserved.add(idx)
+                for target in [st, *rivals]:
+                    add_candidate(target, idx,
+                                  "Peut solder plusieurs factures du même client")
             else:
                 allocate(st, idx)
             break
 
     # Passe 2 : paiements partiels, puis candidats supérieurs au restant.
     for st in active:
-        if st["remaining"] <= tolerance:
+        if st["collision"] or st["remaining"] <= tolerance:
             continue
-        for idx in list(credits.index[~credits["used"]]):
+        for idx in list(auto_candidates(st)):
             if st["remaining"] <= tolerance:
                 break
-            if not matches(st, idx):
-                continue
-            if decision_for(st, idx) in ("desaffecter", "rejeter"):
-                continue
             motif = chrono_motif(st, idx)
             if motif:
                 add_candidate(st, idx, motif)
                 continue
-            amount = round(float(credits.loc[idx, "amount"]), 2)
-            if amount <= st["remaining"] + tolerance:
+            if available(idx) <= st["remaining"] + tolerance:
                 allocate(st, idx)
             else:
                 add_candidate(st, idx, "Encaissement supérieur au solde restant")
 
-    # Un candidat finalement affecté à une autre facture n'est plus à vérifier ici.
-    allocated = {(str(p["date"]), p["montant"], p["contrepartie"])
-                 for st in state.values() for p in st["payments"]}
+    # Nettoyage des candidats : affectés en totalité ailleurs, rejetés ou
+    # désaffectés pour ce couple précis, ils ne sont plus à vérifier ici.
     for st in state.values():
-        st["candidates"] = [
-            c for c in st["candidates"]
-            if (str(c["date"]), c["montant"], c["contrepartie"]) not in allocated
-            and dec_by_pair.get((st["key"], credit_key(c["date"], c["montant"],
-                                                       c["contrepartie"])))
-            not in ("desaffecter", "rejeter")]
+        kept = []
+        for cand in st["candidates"]:
+            idx = credit_by_id.get(cand["transaction_id"])
+            if idx is None or decision_for(st, idx) in ("desaffecter", "rejeter"):
+                continue
+            if available(idx) <= tolerance and idx not in reserved:
+                continue
+            cand = {**cand, "montant_disponible": available(idx)}
+            kept.append(cand)
+        st["candidates"] = kept
 
     results = []
     for pos, (_, inv) in enumerate(inv_rows):
@@ -650,13 +947,16 @@ def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
             status = "litige"
         elif settled:
             status = "soldee"
-        elif st["candidates"]:
+        elif st["candidates"] or st["collision"]:
             status = "a_valider"
         elif st["payments"] or st["declared"] > 0:
             status = "partielle"
         else:
             status = "non_rapprochee"
         results.append({**inv.to_dict(), "rapprochee": settled,
+                        "identifiant_facture": st["key"],
+                        "collision_identifiant": st["collision"],
+                        "alertes_rapprochement": st["alertes"],
                         "date_encaissement": st["payments"][-1]["date"] if settled and st["payments"] else pd.NaT,
                         "montant_initial": st["initial"],
                         "montant_declare_regle": st["declared"],
@@ -668,6 +968,7 @@ def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
                         "statut_rapprochement": status,
                         "statut_libelle": STATUTS_RAPPROCHEMENT[status]})
     return pd.DataFrame(results)
+
 
 def reminder_level(days_late: int) -> str:
     if days_late <= 15:

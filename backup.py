@@ -239,6 +239,10 @@ def records_to_frame(records: list, dataset: str = ""):
     frame = pd.DataFrame(records)
     for column in frame.columns:
         lowered = str(column).lower()
+        # Identifiants stables (transaction/facture) : jamais convertis en
+        # nombres ou en dates, ils doivent survivre tels quels.
+        if lowered.endswith("_id") or "identifiant" in lowered:
+            continue
         if any(hint in lowered for hint in _DATE_HINTS):
             parsed = pd.to_datetime(frame[column], errors="coerce")
             if parsed.notna().any():

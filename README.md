@@ -40,7 +40,7 @@ paiement client, variation de chiffre d'affaires), paie programmée,
 factures connues intégrées, alerte de tension nommant la semaine critique.
 
 ### 🧾 Impayés et recouvrement
-Suivi des factures échues, rapprochement automatique factures/encaissements
+Suivi des factures échues, rapprochement automatique factures/encaissements (identifiants stables par transaction, compte bancaire inclus, et par facture ; affectations plafonnées au montant disponible, trop-perçus et collisions d'identifiant signalés, décisions manuelles validées avant application)
 bancaires, part des impayés par client, plan d'action de recouvrement par
 ancienneté et lettres de relance générées (courtoise, ferme, mise en
 demeure), téléchargeables.
@@ -86,7 +86,7 @@ utilisateur.
 - `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
 - `backup.py` — sauvegarde et restauration locales JSON v2 avec SHA-256, chiffrement par mot de passe optionnel.
 - `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
-- `tests/` — 158 tests unitaires.
+- `tests/` — 174 tests unitaires.
 
 ## Lancer en local
 
@@ -186,7 +186,7 @@ alors explicitement « Vue filtrée » ; le solde et la prévision
 filtre d'affichage ne modifie jamais les prévisions globales (prouvé
 par tests).
 
-Qualité : 158 tests unitaires et d'intégration (`pytest tests/ -q`), `ruff check .`,
+Qualité : 174 tests unitaires et d'intégration (`pytest tests/ -q`), `ruff check .`,
 `bandit -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py security.py -ll`
 (0 high, 0 medium), compilation Python vérifiée.
 
