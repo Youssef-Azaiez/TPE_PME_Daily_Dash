@@ -1257,6 +1257,16 @@ def _stable_id(text: str) -> str:
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:12]
 
 
+_LEGAL_FORMS = {"sarl", "sas", "sasu", "sa", "eurl", "sci", "snc", "gie", "ei", "eirl"}
+
+
+def _counterparty_key(text) -> str:
+    """Clé contrepartie pour doublons : casse, accents, ponctuation et forme
+    juridique ignorés ("FOURNISSEUR X SARL" = "Fournisseur X")."""
+    words = re.sub(r"[^a-z0-9 ]", " ", normalize(text)).split()
+    return " ".join(w for w in words if w not in _LEGAL_FORMS)
+
+
 def find_duplicates(df: pd.DataFrame) -> pd.DataFrame:
     """Transactions potentiellement dupliquées (même date, montant, contrepartie).
 
@@ -1266,7 +1276,7 @@ def find_duplicates(df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame(columns=[*df.columns, "empreinte", "occurrences"]) if df is not None else pd.DataFrame()
     out = df.copy()
     out["empreinte"] = (out["date"].astype(str) + "|" + out["amount"].round(2).astype(str)
-                        + "|" + out["counterparty"].map(normalize)
+                        + "|" + out["counterparty"].map(_counterparty_key)
                         + "|" + (out["account"].astype(str) if "account" in out.columns else ""))
     counts = out.groupby("empreinte")["amount"].transform("count")
     out["occurrences"] = counts
@@ -1283,7 +1293,7 @@ def find_duplicates(df: pd.DataFrame) -> pd.DataFrame:
             continue
         near = ordered[(ordered.index != idx)
                        & (ordered["amount"].round(2) == round(row["amount"], 2))
-                       & (ordered["counterparty"].map(normalize) == normalize(row["counterparty"]))
+                       & (ordered["counterparty"].map(_counterparty_key) == _counterparty_key(row["counterparty"]))
                        & ((ordered["date"] - row["date"]).abs().dt.days.between(1, 2))]
         if len(near):
             quasi_rows.append(idx)
@@ -1292,7 +1302,21 @@ def find_duplicates(df: pd.DataFrame) -> pd.DataFrame:
         quasi["confiance"] = "Moyenne"
         quasi["type_detection"] = "Quasi-doublon (dates proches)"
     result = pd.concat([exact, quasi]).sort_values(["empreinte", "date"]).reset_index(drop=True)
-    result["detection_id"] = ["dup-" + _stable_id(e) for e in result["empreinte"]]
+    ids = []
+    for _, row in result.iterrows():
+        if row["type_detection"] == "Doublon exact":
+            ids.append("dup-" + _stable_id(row["empreinte"]))
+        else:
+            # Un quasi-doublon est une paire/grappe : même identifiant pour
+            # toutes ses lignes, sinon la décision se prend ligne par ligne.
+            cluster = result[(result["type_detection"] != "Doublon exact")
+                             & (result["amount"].round(2) == round(row["amount"], 2))
+                             & (result["counterparty"].map(_counterparty_key)
+                                == _counterparty_key(row["counterparty"]))]
+            key = (f"quasi|{round(row['amount'], 2)}|{_counterparty_key(row['counterparty'])}"
+                   f"|{cluster['date'].min()}")
+            ids.append("dup-" + _stable_id(key))
+    result["detection_id"] = ids
     return result
 
 
@@ -1305,27 +1329,52 @@ def find_internal_transfers(df: pd.DataFrame, window_days: int = 3) -> pd.DataFr
     cols = ["detection_id", "date_debit", "compte_debit", "date_credit", "compte_credit", "montant", "contrepartie", "confiance", "debit_index", "credit_index"]
     if df is None or not len(df) or "account" not in df.columns:
         return pd.DataFrame(columns=cols)
-    debits = df[df["amount"] < 0]
+    debits = df[df["amount"] < 0].sort_values(["date"])
     credits = df[df["amount"] > 0]
     used, rows = set(), []
     for _, debit in debits.iterrows():
+        candidates = []
         for idx, credit in credits.iterrows():
             if idx in used or credit["account"] == debit["account"]:
                 continue
             if abs(abs(debit["amount"]) - credit["amount"]) > 0.01:
                 continue
-            if abs((credit["date"] - debit["date"]).days) > window_days:
+            delta = abs((credit["date"] - debit["date"]).days)
+            if delta > window_days:
                 continue
-            used.add(idx)
-            same_day = (credit["date"] - debit["date"]).days == 0
-            rows.append({"detection_id": "trf-" + _stable_id(
-                             f"{debit['date']}|{debit['account']}|{credit['account']}|{abs(debit['amount']):.2f}"),
-                         "date_debit": debit["date"], "compte_debit": debit["account"],
-                         "date_credit": credit["date"], "compte_credit": credit["account"],
-                         "montant": abs(debit["amount"]), "contrepartie": debit["counterparty"],
-                         "confiance": "Élevée" if same_day else "Moyenne",
-                         "debit_index": debit.name, "credit_index": idx})
-            break
+            candidates.append((delta, str(idx), idx, credit))
+        if not candidates:
+            continue
+        candidates.sort(key=lambda c: (c[0], c[1]))
+        delta, _, idx, credit = candidates[0]
+        used.add(idx)
+        internal_words = ("virement", "transfert", "compte", "interne", "treasury")
+        looks_internal = any(w in normalize(debit["counterparty"]) or w in normalize(credit["counterparty"])
+                             for w in internal_words)
+        same_party = _counterparty_key(debit["counterparty"]) == _counterparty_key(credit["counterparty"])
+        if delta == 0 and (looks_internal or same_party):
+            confiance = "Élevée"
+        elif looks_internal or same_party:
+            confiance = "Moyenne"
+        else:
+            # Deux contreparties externes différentes : faux positif probable
+            # (paiement fournisseur + encaissement client de même montant).
+            confiance = "Faible"
+        rows.append({"detection_id": "trf-" + _stable_id(
+                         f"{debit['date']}|{debit['account']}|{credit['account']}|{abs(debit['amount']):.2f}"),
+                     "date_debit": debit["date"], "compte_debit": debit["account"],
+                     "date_credit": credit["date"], "compte_credit": credit["account"],
+                     "montant": abs(debit["amount"]), "contrepartie": debit["counterparty"],
+                     "confiance": confiance,
+                     "debit_index": debit.name, "credit_index": idx})
+    # Deux transferts identiques le même jour partagent la même empreinte :
+    # suffixer les occurrences suivantes pour que confirmer l'un n'exclue
+    # jamais l'autre (et que les clés d'interface restent uniques).
+    seen_ids: dict[str, int] = {}
+    for row in rows:
+        seen_ids[row["detection_id"]] = seen_ids.get(row["detection_id"], 0) + 1
+        if seen_ids[row["detection_id"]] > 1:
+            row["detection_id"] = f"{row['detection_id']}-{seen_ids[row['detection_id']]}"
     return pd.DataFrame(rows, columns=cols)
 
 
