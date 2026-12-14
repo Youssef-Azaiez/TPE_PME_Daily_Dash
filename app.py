@@ -355,11 +355,11 @@ if df is not None and can(role, "prevision"):
                     payload[name] = frame.astype(str).where(pd.notna(frame), None).to_dict("records")
             ok = save_state(supabase_config(configured_secrets), "donnees-metier",
                             payload, st.session_state.get("username", ""))
-            if ok:
+            if ok is True:
                 audit("Sauvegarde base de données", ", ".join(payload))
                 st.success("Données sauvegardées dans la base.")
             else:
-                st.warning("Base non configurée ou injoignable : rien n'a été sauvegardé.")
+                st.warning(f"Base non configurée ou injoignable : rien n'a été sauvegardé. Détail : {ok}")
         saved = load_state(supabase_config(configured_secrets), "donnees-metier")
         if saved:
             st.caption(f"Dernière sauvegarde : {str(saved.get('updated_at', ''))[:16].replace('T', ' ')} "

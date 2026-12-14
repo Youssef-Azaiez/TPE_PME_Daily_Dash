@@ -77,8 +77,8 @@ def save_state(config, key: str, data: dict, updated_by: str = "") -> bool:
                  {"id": key, "data": data, "updated_by": updated_by},
                  prefer="resolution=merge-duplicates,return=minimal")
         return True
-    except Exception:
-        return False
+    except Exception as exc:  # détail utile au diagnostic, sans secret
+        return f"{type(exc).__name__}: {exc}"[:300]
 
 
 def load_state(config, key: str) -> dict | None:
