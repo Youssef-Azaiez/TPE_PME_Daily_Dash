@@ -1,0 +1,68 @@
+"""Persistance optionnelle via Supabase (PostgreSQL gratuit).
+
+Sans secrets SUPABASE_URL / SUPABASE_KEY, l'application reste en mode
+session uniquement (démonstration). Avec les secrets, le journal d'audit
+est écrit et relu dans la table `audit_log`, permanent et partagé entre
+utilisateurs. Aucune dépendance supplémentaire : API REST PostgREST via
+urllib. La clé service_role ne doit vivre que dans les secrets Streamlit,
+jamais dans le code ni le dépôt.
+"""
+import json
+import os
+import urllib.request
+
+
+def supabase_config(secrets: dict | None = None) -> tuple[str, str] | None:
+    secrets = secrets or {}
+    url = str(os.getenv("SUPABASE_URL") or secrets.get("SUPABASE_URL") or "").rstrip("/")
+    key = str(os.getenv("SUPABASE_KEY") or secrets.get("SUPABASE_KEY") or "")
+    return (url, key) if url and key else None
+
+
+def _request(config, method, path, payload=None):
+    url, key = config
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        f"{url}/rest/v1/{path}", data=data, method=method,
+        headers={"apikey": key, "Authorization": f"Bearer {key}",
+                 "Content-Type": "application/json", "Prefer": "return=minimal"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        body = resp.read().decode()
+        return json.loads(body) if body else None
+
+
+def insert_audit(config, entry: dict) -> bool:
+    """Écrit une entrée d'audit ; False si base absente ou injoignable."""
+    if not config:
+        return False
+    try:
+        _request(config, "POST", "audit_log", {
+            "username": entry.get("utilisateur", ""),
+            "role": entry.get("role", ""),
+            "action": entry.get("action", ""),
+            "detail": entry.get("detail", ""),
+        })
+        return True
+    except Exception:
+        return False
+
+
+def fetch_audit(config, limit: int = 500) -> list[dict]:
+    """Relit l'historique partagé, plus récent d'abord ; [] si indisponible."""
+    if not config:
+        return []
+    try:
+        rows = _request(config, "GET",
+                        f"audit_log?select=created_at,username,role,action,detail"
+                        f"&order=created_at.desc&limit={int(limit)}") or []
+    except Exception:
+        return []
+    entries = []
+    for row in rows:
+        stamp = str(row.get("created_at", ""))
+        entries.append({
+            "date_audit": stamp[:10], "heure_exacte": stamp[11:19],
+            "utilisateur": row.get("username", ""), "role": row.get("role", ""),
+            "action": row.get("action", ""), "detail": row.get("detail", ""),
+        })
+    return entries

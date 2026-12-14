@@ -17,6 +17,7 @@ from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
+from db import fetch_audit, insert_audit, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
                   caution_alerts, validation_queue,
@@ -92,8 +93,12 @@ def show(frame):
 
 def audit(action, detail=""):
     if st.session_state.get("username"):
-        log_action(st.session_state.setdefault("audit", []),
+        entries = log_action(st.session_state.setdefault("audit", []),
                    st.session_state["username"], st.session_state.get("role", ""), action, detail)
+        try:
+            insert_audit(supabase_config(dict(st.secrets)), entries[-1])
+        except Exception:
+            pass
 
 
 rules = load_rules()
@@ -608,10 +613,18 @@ if tab_ch is not None:
 if tab_hist is not None:
     with tab_hist:
         st.subheader("Historique des actions par utilisateur")
-        st.caption("Chaque action est horodatée à la seconde. Journal de session : "
-                   "il repart à zéro à chaque redémarrage de l'application, "
-                   "une base de données serait nécessaire pour un historique permanent.")
-        entries = st.session_state.get("audit", [])
+        try:
+            shared = fetch_audit(supabase_config(dict(st.secrets)))
+        except Exception:
+            shared = []
+        if shared:
+            st.caption("Historique permanent et partagé (base Supabase), horodaté à la seconde.")
+            entries = shared
+        else:
+            st.caption("Chaque action est horodatée à la seconde. Journal de session : "
+                       "branchez Supabase (SUPABASE_URL et SUPABASE_KEY dans les secrets) "
+                       "pour un historique permanent et partagé.")
+            entries = st.session_state.get("audit", [])
         users_seen = ["Tous"] + sorted({e["utilisateur"] for e in entries})
         selected = st.selectbox("Utilisateur", users_seen)
         history = audit_for_user(entries, selected)
