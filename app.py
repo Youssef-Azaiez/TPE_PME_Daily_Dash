@@ -24,7 +24,7 @@ from btp import (achats_analysis, chantier_fiche, coherence_report,
                  sous_traitants_analysis, supplier_due, supplier_schedule)
 from backup import (build_backup, frame_to_records, is_encrypted_backup,
                     read_backup, restore_datasets)
-from dashboard import apply_cross_filters, executive_dashboard, notifications
+from dashboard import executive_dashboard, filter_notice, notifications
 from formatting import fmt_eur, format_frame
 from security import purge_session, safe_error_message, validate_upload, MAX_BACKUP_BYTES
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
@@ -547,6 +547,13 @@ with st.sidebar:
                                                   (btp_data["achats"], "statut")))
 cross_filters = {"chantier": _f_chantier, "client": _f_client,
                  "fournisseur": _f_fournisseur, "statut": _f_statut}
+# Période et catégories ne deviennent des filtres transversaux que si
+# l'utilisateur les resserre : par défaut, rien n'est masqué en silence.
+if len(date_range) == 2 and (date_range[0] != min_date or date_range[1] != max_date):
+    cross_filters["periode"] = (str(date_range[0]), str(date_range[1]))
+_all_categories = sorted(df["category"].unique())
+if sorted(categories) != _all_categories:
+    cross_filters["categorie"] = list(categories)
 
 start, end = pd.to_datetime(date_range[0]), pd.to_datetime(date_range[1])
 filtered = df[(df["date"] >= start) & (df["date"] <= end) & (df["category"].isin(categories))]
@@ -573,10 +580,6 @@ if invoices is not None and len(invoices):
         unpaid_invoices["amount"] = unpaid_invoices["solde_restant"]
     unpaid_invoices = unpaid_invoices.drop(columns=["rapprochee", "date_encaissement"], errors="ignore")
 
-invoices_f = apply_cross_filters(unpaid_invoices, cross_filters)
-chantiers_f = apply_cross_filters(chantiers, cross_filters)
-achats_f = apply_cross_filters(btp_data["achats"], cross_filters)
-costs_f = apply_cross_filters(chantier_costs, cross_filters)
 st.caption(f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')} · données fictives de démonstration" if st.session_state.get("demo") else f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')}")
 _fresh = data_freshness(df)
 if _fresh["obsolete"] and not st.session_state.get("demo"):
@@ -658,8 +661,27 @@ with tab_dir:
     st.caption(f"Point bas projeté : {fmt_eur(lowest['solde_projete'])} en semaine {int(lowest['semaine'])} "
                f"({pd.Timestamp(lowest['debut']).strftime('%d/%m/%Y')}). Prévisionnel, pas un solde bancaire.")
     # --- Synthèse modules réels ; « non renseigné » quand la donnée manque ---
-    dash = executive_dashboard(df, invoices_f, employees, achats_f, chantiers_f,
-                               costs_f, opening_balance=opening_balance)
+    # Données complètes + filtres : les cartes sont filtrées, le solde et
+    # la prévision 13 semaines restent globaux (garantie lot H, testée).
+    dash = executive_dashboard(df, unpaid_invoices, employees, btp_data["achats"],
+                               chantiers, chantier_costs,
+                               opening_balance=opening_balance,
+                               filters=cross_filters, transfers=_transfers_all,
+                               transfer_decisions=_decisions)
+    if dash["notice_filtres"]:
+        st.info(dash["notice_filtres"])
+    st.caption(f"Solde d'ouverture saisi : {fmt_eur(dash['solde_ouverture'])} · "
+               "solde estimé = ouverture + mouvements importés.")
+    _sit = dash["situation_chantiers"]
+    if _sit:
+        st.caption(f"🏗️ Situation chantiers : {_sit['nombre']} chantier(s), "
+                   f"marché total {fmt_eur(_sit['marche_total'])}, "
+                   f"reste à facturer {fmt_eur(_sit['reste_a_facturer'])}, "
+                   f"reste à encaisser {fmt_eur(_sit['reste_a_encaisser'])}, "
+                   f"trésorerie bloquée {fmt_eur(_sit['tresorerie_bloquee'])}, "
+                   f"{_sit['a_risque']} à risque.")
+    else:
+        st.caption("🏗️ Situation chantiers : Non renseigné (importez les chantiers).")
     e1, e2, e3 = st.columns(3)
     imp = dash["factures_clients_impayees"]
     e1.metric("⏰ Factures clients impayées",
@@ -679,10 +701,15 @@ with tab_dir:
             st.warning(f"⚠️ {risque['chantier']} : {' ; '.join(risque['motifs'])} → onglet 🏗️ Chantiers")
     # --- Centre de notifications centralisé, trié par priorité ---
     st.subheader("🔔 Centre de notifications")
-    _notifs = notifications(df, invoices_f, employees, achats_f, chantiers_f, costs_f,
+    _notifs = notifications(df, unpaid_invoices, employees, btp_data["achats"],
+                            chantiers, chantier_costs,
                             btp_data["documents"], btp_data["echeances"],
                             st.session_state.get("validations_locales", btp_data["validations"]),
-                            opening_balance=opening_balance)
+                            opening_balance=opening_balance, filters=cross_filters,
+                            transfers=_transfers_all, transfer_decisions=_decisions)
+    if filter_notice(cross_filters):
+        st.caption("Alertes limitées à la sélection filtrée ; l'alerte de "
+                   "trésorerie prévisionnelle reste calculée sur les données complètes.")
     if _notifs:
         for notif in _notifs[:8]:
             icon = "🔴" if notif["priorite"] == 1 else "🟠" if notif["priorite"] == 2 else "🟡"

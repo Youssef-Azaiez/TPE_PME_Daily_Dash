@@ -86,7 +86,7 @@ utilisateur.
 - `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
 - `backup.py` — sauvegarde et restauration locales JSON v2 avec SHA-256, chiffrement par mot de passe optionnel.
 - `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
-- `tests/` — 148 tests unitaires.
+- `tests/` — 155 tests unitaires.
 
 ## Lancer en local
 
@@ -95,9 +95,13 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Les comptes de démonstration sont actifs par défaut. En production,
-définir les comptes dans `.streamlit/secrets.toml` (voir
-`.streamlit/secrets.toml.example`), jamais dans le code.
+Les comptes de démonstration ne sont jamais actifs par défaut : ils
+exigent une activation explicite (`APP_ENV=demo` ou
+`ALLOW_DEMO_USERS=true`, données fictives uniquement, avertissement
+affiché) et sont refusés en production. Sinon, définir les comptes
+dans `.streamlit/secrets.toml` (voir `.streamlit/secrets.toml.example`),
+jamais dans le code ; sans comptes ni activation démo, le démarrage
+est refusé avec la marche à suivre.
 
 ## Sécurité et limites
 
@@ -176,9 +180,13 @@ démonstration reste étiquetée 🧪 fictive. Le dirigeant agrège les
 modules réels, le centre de notifications priorise factures en retard,
 échéances, documents expirés, dépassements et validations, et les
 filtres transversaux (période, chantier, client, fournisseur, statut,
-catégorie) s'appliquent au dirigeant et aux notifications.
+catégorie) s'appliquent aux cartes et alertes du dirigeant, qui affiche
+alors explicitement « Vue filtrée » ; le solde et la prévision
+13 semaines restent toujours calculés sur les données complètes, un
+filtre d'affichage ne modifie jamais les prévisions globales (prouvé
+par tests).
 
-Qualité : 148 tests unitaires (`pytest tests/ -q`), `ruff check .`,
+Qualité : 155 tests unitaires (`pytest tests/ -q`), `ruff check .`,
 `bandit -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py security.py -ll`
 (0 high, 0 medium), compilation Python vérifiée.
 
