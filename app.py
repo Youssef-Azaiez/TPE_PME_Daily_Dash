@@ -34,10 +34,22 @@ DATA_DIR = APP_DIR / "data"
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
 st.title("💰 Dashboard de trésorerie PME")
 st.markdown("""<style>
-[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; font-size: 1.3rem; white-space: normal; overflow: visible; text-overflow: clip; }
-[data-testid="stMetricLabel"] { white-space: normal; overflow: visible; text-overflow: clip; }
-[data-testid="stMetricLabel"] p { white-space: normal; overflow: visible; text-overflow: clip; }
-[data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; }
+:root { --card-radius: 20px; }
+[data-testid="stMetric"] {
+  background: linear-gradient(135deg, #1B1B2E 0%, #23233F 55%, #2E2456 100%);
+  border: 1px solid rgba(255,255,255,.08); border-radius: var(--card-radius);
+  padding: 16px 18px; box-shadow: 0 10px 30px rgba(0,0,0,.35);
+}
+[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; font-size: 1.45rem; font-weight: 800; color: #FFFFFF; white-space: normal; overflow: visible; }
+[data-testid="stMetricLabel"] p { color: #A7A9C2; font-weight: 600; letter-spacing: .02em; white-space: normal; overflow: visible; }
+[data-testid="stMetricDelta"] { font-weight: 700; }
+[data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; border-radius: 16px; overflow: hidden; border: 1px solid rgba(255,255,255,.08); }
+[data-testid="stTabs"] [role="tab"] { border-radius: 999px; padding: 6px 14px; font-weight: 700; }
+[data-testid="stTabs"] [aria-selected="true"] { background: linear-gradient(90deg, #7C5CFF, #00D4A6); color: #0B0B12 !important; }
+.stButton button, .stDownloadButton button { border-radius: 999px; font-weight: 800; border: none;
+  background: linear-gradient(90deg, #7C5CFF, #00D4A6); color: #0B0B12; }
+[data-testid="stSidebar"] { background: linear-gradient(180deg, #12121E, #0B0B12); }
+h1 { font-weight: 900; letter-spacing: -.02em; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>""", unsafe_allow_html=True)
 

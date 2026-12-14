@@ -1,10 +1,11 @@
 [theme]
-primaryColor = "#1D4ED8"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F1F5F9"
-textColor = "#0F172A"
+base = "dark"
+primaryColor = "#7C5CFF"
+backgroundColor = "#0B0B12"
+secondaryBackgroundColor = "#171724"
+textColor = "#F5F6FA"
 font = "sans serif"
-chartCategoricalColors = ["#1D4ED8", "#0F766E", "#B45309", "#7C3AED", "#BE123C", "#0369A1", "#4D7C0F", "#A16207"]
+chartCategoricalColors = ["#7C5CFF", "#00D4A6", "#FFB020", "#FF5C8A", "#38BDF8", "#A3E635", "#FB923C", "#E879F9"]
 
 [server]
 headless = true
