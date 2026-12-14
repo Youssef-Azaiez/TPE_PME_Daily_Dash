@@ -18,7 +18,7 @@ from auth import (audit_for_user, authenticate, can, is_locked, load_users, log_
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
-from backup import build_backup, read_backup
+from backup import build_backup, frame_to_records, read_backup, restore_datasets
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
@@ -380,8 +380,7 @@ if df is not None and can(role, "prevision"):
             else:
                 st.warning(f"Base non configurée ou injoignable : rien n'a été sauvegardé. Détail : {ok}")
         # Sauvegarde locale complète, indépendante de toute base.
-        _local = {name: (frame.astype(str).where(pd.notna(frame), None).to_dict("records")
-                         if frame is not None else [])
+        _local = {name: frame_to_records(frame)
                   for name, frame in (("transactions", df), ("factures", invoices),
                                       ("salaries", employees), ("chantiers", chantiers),
                                       ("clients", clients), ("fournisseurs", suppliers),
@@ -400,15 +399,57 @@ if df is not None and can(role, "prevision"):
                            "Intégrité vérifiée.")
                 if st.checkbox("Je confirme le remplacement des données de session"):
                     if st.button("Restaurer maintenant", width="stretch"):
-                        st.session_state["restored_backup"] = _payload
+                        # Réinjection réelle : les modules liront ces DataFrames.
+                        st.session_state["restored_datasets"] = restore_datasets(_payload)
+                        st.session_state["restored_rules"] = _payload.get("rules") or {}
+                        st.session_state.pop("demo", None)
                         audit("Restauration sauvegarde locale", str(_counts))
-                        st.success("Sauvegarde restaurée en session.")
+                        st.success("Sauvegarde restaurée : données réinjectées dans les modules.")
+                        st.rerun()
             except ValueError as exc:
                 st.error(str(exc))
         saved = load_state(supabase_config(configured_secrets), "donnees-metier")
         if saved:
             st.caption(f"Dernière sauvegarde : {str(saved.get('updated_at', ''))[:16].replace('T', ' ')} "
                        f"par {saved.get('updated_by') or 'inconnu'}")
+
+# --- Données restaurées : priorité sur la session, sauf nouvel import explicite ---
+_restored = st.session_state.get("restored_datasets")
+_explicit_import = bool(uploaded or invoices_file is not None or employees_file is not None
+                        or clients_file is not None or suppliers_file is not None
+                        or chantiers_file is not None or chantier_costs_file is not None)
+if _restored and not _explicit_import:
+    df = _restored.get("transactions") if _restored.get("transactions") is not None else df
+    invoices = _restored.get("factures")
+    employees = _restored.get("salaries")
+    chantiers = _restored.get("chantiers")
+    clients = _restored.get("clients")
+    suppliers = _restored.get("fournisseurs")
+    chantier_costs = _restored.get("couts_chantiers")
+    if st.session_state.get("restored_rules"):
+        rules = st.session_state["restored_rules"]
+    st.info("📂 Données restaurées depuis la sauvegarde locale. "
+            "Importez un fichier ou lancez la démonstration pour repartir sur d'autres données.")
+
+if df is None and can(role, "prevision"):
+    # Restauration possible dès le démarrage, sans données préalables.
+    with st.sidebar:
+        st.header("💾 Restauration locale")
+        _cold_file = st.file_uploader("Restaurer une sauvegarde locale", type=["json"],
+                                      max_upload_size=20, key="restore_backup_cold")
+        if _cold_file is not None:
+            try:
+                _cold_payload = read_backup(_cold_file.getvalue())
+                _cold_counts = {k: len(v) for k, v in _cold_payload["datasets"].items() if v}
+                st.caption(f"Sauvegarde du {_cold_payload['created_at']} : {_cold_counts}. Intégrité vérifiée.")
+                if st.checkbox("Je confirme la restauration de ces données", key="confirm_cold_restore"):
+                    if st.button("Restaurer maintenant", width="stretch", key="do_cold_restore"):
+                        st.session_state["restored_datasets"] = restore_datasets(_cold_payload)
+                        st.session_state["restored_rules"] = _cold_payload.get("rules") or {}
+                        audit("Restauration sauvegarde locale", str(_cold_counts))
+                        st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
 
 if df is None:
     st.info("💡 Chargez votre export bancaire ou lancez la démonstration pour commencer.")
