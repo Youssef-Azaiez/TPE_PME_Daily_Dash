@@ -2,6 +2,22 @@
 import pandas as pd
 
 
+# Clé de widget unique par facture, candidat/paiement et occurrence :
+# deux candidats d'une même facture (même transaction, identifiant absent
+# ou lignes strictement identiques) ne doivent jamais partager une clé,
+# sinon Streamlit interrompt le rendu (DuplicateElementKey).
+def widget_key(prefix, scope_index, invoice_id, item, item_index) -> str:
+    """Clé Streamlit unique : préfixe + facture + transaction + occurrence."""
+    item = item or {}
+    parts = [str(prefix), str(scope_index), str(invoice_id or ""),
+             str(item.get("transaction_id", "") or ""),
+             str(item.get("date", "") or ""), str(item.get("montant", "") or ""),
+             str(item.get("contrepartie", "") or ""),
+             str(item.get("compte", "") or ""),
+             str(item.get("reference_source", "") or ""), str(item_index)]
+    return "|".join(parts)
+
+
 def fmt_eur(value) -> str:
     """Montant au format français : espace insécable, virgule, € après."""
     return f"{value:,.0f} €".replace(",", "\u202f")

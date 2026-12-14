@@ -25,7 +25,7 @@ from btp import (achats_analysis, chantier_fiche, coherence_report,
 from backup import (build_backup, frame_to_records, is_encrypted_backup,
                     read_backup, restore_datasets)
 from dashboard import executive_dashboard, filter_notice, notifications
-from formatting import fmt_eur, format_frame
+from formatting import fmt_eur, format_frame, widget_key
 from security import purge_session, safe_error_message, validate_upload, MAX_BACKUP_BYTES
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
@@ -886,16 +886,17 @@ if tab_imp is not None:
             st.warning(f"⚠️ {len(_a_verifier)} facture(s) à vérifier manuellement : "
                        "encaissement supérieur au restant ou pouvant solder plusieurs factures. "
                        "Aucun montant n'a été comptabilisé pour ces candidats.")
-            for _, _row in _a_verifier.iterrows():
+            for _row_idx, (_, _row) in enumerate(_a_verifier.iterrows()):
                 for _alerte in _row.get("alertes_rapprochement", []) or []:
                     st.caption(f"⚠️ {_row['client']} : {_alerte}")
-                for _cand in _row["paiements_a_rapprocher"]:
+                for _cand_idx, _cand in enumerate(_row["paiements_a_rapprocher"]):
                     _compte = f", compte {_cand['compte']}" if _cand.get("compte") else ""
                     st.caption(f"{_row['client']} — candidat {_cand['montant']:,.2f} € "
                                f"le {pd.Timestamp(_cand['date']).strftime('%d/%m/%Y')} "
                                f"({_cand['contrepartie']}{_compte}) : {_cand['motif']}.")
                     if can(role, "validations"):
-                        _k = f"{invoice_key(_row)}|{_cand.get('transaction_id', '')}"
+                        # Clé unique par facture + candidat + transaction + occurrence.
+                        _k = widget_key("", _row_idx, invoice_key(_row), _cand, _cand_idx)
                         _b1, _b2 = st.columns(2)
                         if _b1.button("✅ Affecter à cette facture", key=f"aff-{_k}"):
                             require(role, "validations")
@@ -921,14 +922,15 @@ if tab_imp is not None:
                                   f"{_row['client']} {_cand['montant']:.2f} €")
                             st.rerun()
         with st.expander("Historique des paiements rapprochés par facture"):
-            for _, _row in matched.iterrows():
-                for _pay in _row["paiements"]:
+            for _row_idx, (_, _row) in enumerate(matched.iterrows()):
+                for _pay_idx, _pay in enumerate(_row["paiements"]):
                     _tag = " (manuel)" if _pay.get("manuel") else ""
                     st.caption(f"{_row['client']} ({_row['statut_libelle']}) — "
                                f"{pd.Timestamp(_pay['date']).strftime('%d/%m/%Y')} : "
                                f"{_pay['montant']:,.2f} €{_tag}")
                     if can(role, "validations"):
-                        _k = f"{invoice_key(_row)}|{_pay.get('transaction_id', '')}"
+                        # Clé unique par facture + paiement + transaction + occurrence.
+                        _k = widget_key("", _row_idx, invoice_key(_row), _pay, _pay_idx)
                         if st.button("↩️ Désaffecter (corriger)", key=f"des-{_k}"):
                             require(role, "validations")
                             _dec = st.session_state.setdefault("decisions_rapprochement", [])
@@ -944,7 +946,8 @@ if tab_imp is not None:
             if st.session_state.get("decisions_rapprochement") and can(role, "validations"):
                 st.caption(f"{len(st.session_state['decisions_rapprochement'])} décision(s) "
                            "manuelle(s) de rapprochement en session, réversibles.")
-                if st.button("Réinitialiser les décisions manuelles"):
+                if st.button("Réinitialiser les décisions manuelles",
+                             key="impayes-reset-decisions"):
                     require(role, "validations")
                     st.session_state["decisions_rapprochement"] = []
                     st.rerun()
@@ -969,12 +972,12 @@ if tab_imp is not None:
         st.subheader("✉️ Relances clients générées automatiquement")
         st.caption("Une lettre par client en retard, ton adapté à l'ancienneté : "
                    "courtoise jusqu'à 15 jours, ferme jusqu'à 45 jours, mise en demeure au-delà.")
-        for client, letter in all_reminders(unpaid).items():
+        for _rel_idx, (client, letter) in enumerate(all_reminders(unpaid).items()):
             with st.expander(f"Relance — {client}"):
                 st.text(letter)
                 st.download_button("⬇️ Télécharger la lettre", letter,
                                    file_name=f"relance-{client}.txt",
-                                   key=f"relance-{client}")
+                                   key=f"relance-{_rel_idx}-{client}")
 
 # --- Onglet Salariés : fiches, contrôles, masse salariale, alertes contrats ---
 if tab_sal is not None:

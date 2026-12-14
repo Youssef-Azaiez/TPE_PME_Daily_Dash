@@ -86,7 +86,7 @@ utilisateur.
 - `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
 - `backup.py` — sauvegarde et restauration locales JSON v2 avec SHA-256, chiffrement par mot de passe optionnel.
 - `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
-- `tests/` — 174 tests unitaires.
+- `tests/` — 178 tests unitaires.
 
 ## Lancer en local
 
@@ -186,7 +186,7 @@ alors explicitement « Vue filtrée » ; le solde et la prévision
 filtre d'affichage ne modifie jamais les prévisions globales (prouvé
 par tests).
 
-Qualité : 174 tests unitaires et d'intégration (`pytest tests/ -q`), `ruff check .`,
+Qualité : 178 tests unitaires et d'intégration (`pytest tests/ -q`), `ruff check .`,
 `bandit -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py security.py -ll`
 (0 high, 0 medium), compilation Python vérifiée.
 

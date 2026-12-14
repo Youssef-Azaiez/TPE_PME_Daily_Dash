@@ -17,7 +17,7 @@
 - `auth.py` : comptes, rôles, verrouillage, journal de session.
 - `db.py` : Supabase facultatif (historique, sauvegarde métier), jamais requis.
 - `demo_pilotage.py` : constantes de démonstration, étiquetées fictives dans l'UI.
-- `tests/` : 174 tests pytest, données synthétiques uniquement.
+- `tests/` : 178 tests pytest, données synthétiques uniquement.
 
 ## Flux de données
 Import CSV/XLSX validé → structures pandas en session → moteurs purs
