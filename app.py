@@ -13,9 +13,9 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from auth import (audit_for_user, authenticate, can, demo_enabled, is_locked,
-                  load_users, log_action, require,
-                  register_attempt, session_expired)
+from auth import (attempt_state, audit_for_user, authenticate, can, demo_enabled,
+                  is_locked, load_users, log_action, record_attempt, require,
+                  session_expired, validate_session)
 from demo_pilotage import (DEMO_ACHATS, DEMO_CAUTIONS, DEMO_CHANTIER_DOCS, DEMO_ECHEANCES,
                            DEMO_SALARIE_DOCS, DEMO_SOUS_TRAITANTS, DEMO_VALIDATIONS)
 from core_operations import normalize_directory, directory_summary, chantier_cost_control
@@ -26,7 +26,9 @@ from backup import (build_backup, frame_to_records, is_encrypted_backup,
                     read_backup, restore_datasets)
 from dashboard import executive_dashboard, filter_notice, notifications
 from formatting import fmt_eur, format_frame, widget_key
-from security import purge_session, safe_error_message, validate_upload, MAX_BACKUP_BYTES
+from security import (MAX_BACKUP_BYTES, purge_session, safe_error_message,
+                      safe_export_frame, validate_table_shape, validate_upload,
+                      validate_xlsx_archive)
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
@@ -143,12 +145,12 @@ with st.sidebar:
         username = st.text_input("Identifiant")
         password = st.text_input("Mot de passe", type="password")
         if st.button("Se connecter", width="stretch"):
-            attempt_state = st.session_state.get("attempts", {"failures": 0, "locked_until": 0})
-            if is_locked(attempt_state, time.time()):
+            _attempts = attempt_state(username, time.time())
+            if is_locked(_attempts, time.time()):
                 st.error("Trop de tentatives : connexion verrouillée 5 minutes.")
             else:
                 role = authenticate(users, username, password)
-                st.session_state["attempts"] = register_attempt(attempt_state, bool(role), time.time())
+                record_attempt(username, bool(role), time.time())
                 entries = log_action(st.session_state.setdefault("audit", []),
                            username.strip().lower(), role or "-",
                            "Connexion réussie" if role else "Échec de connexion")
@@ -160,6 +162,7 @@ with st.sidebar:
                     st.session_state["role"] = role
                     st.session_state["username"] = username.strip().lower()
                     st.session_state["last_activity"] = time.time()
+                    st.session_state["login_at"] = time.time()
                     st.rerun()
                 else:
                     st.error("Identifiants incorrects.")
@@ -168,7 +171,12 @@ with st.sidebar:
                        "admin / admin-demo, user / user-demo, viewer / viewer-demo. "
                        "Données fictives uniquement, ne jamais importer de données réelles.")
 role = st.session_state.get("role")
-if role and session_expired(st.session_state.get("last_activity", 0), time.time()):
+if role and not validate_session(users, st.session_state.get("username"), role):
+    purge_session(st.session_state)
+    role = None
+    st.warning("Session invalidée : compte ou rôle modifié, reconnectez-vous.")
+elif role and session_expired(st.session_state.get("last_activity", 0), time.time(),
+                              st.session_state.get("login_at")):
     purge_session(st.session_state)
     role = None
     st.warning("Session expirée après 30 minutes d'inactivité, reconnectez-vous.")
@@ -177,6 +185,11 @@ elif role:
 if not role:
     st.info("🔐 Connectez-vous depuis le panneau latéral pour accéder au tableau de bord.")
     st.stop()
+if not can(role, "export"):
+    # Le bouton de téléchargement intégré aux tableaux contournerait la
+    # permission export : barre d'outils des tableaux masquée hors admin.
+    st.markdown("<style>[data-testid='stElementToolbar']{display:none!important}</style>",
+                unsafe_allow_html=True)
 _display_name = {"admin": "Admin", "user": "Utilisateur", "viewer": "Lecteur"}.get(
     st.session_state.get("username", ""), st.session_state.get("username", "").title())
 st.markdown(f"### 👋 Bienvenue, {html.escape(_display_name)} <span style='color:#A7A9C2;font-size:.95rem'>· rôle {role}</span>",
@@ -209,7 +222,7 @@ with st.sidebar:
     if can(role, "prevision") and not read_only:
         chantiers_file = st.file_uploader("Chantiers (CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
     chantier_costs_file = None
-    if can(role, "prevision"):
+    if can(role, "prevision") and not read_only:
         chantier_costs_file = st.file_uploader("Coûts détaillés par chantier (CSV/XLSX)", type=["xlsx", "csv"], max_upload_size=10)
     btp_files = {}
     if can(role, "prevision") and not read_only:
@@ -236,19 +249,38 @@ with st.sidebar:
     )
 
 # --- Lecture sécurisée des fichiers importés (taille et format contrôlés) ---
-def read_table(file):
-    """Lit un fichier contrôlé : taille, extension et signature de contenu."""
-    head = b""
+def read_table(file, *permissions):
+    """Lit un fichier contrôlé, droits vérifiés au moment de l'exécution.
+
+    Taille, extension, signature, archive XLSX (macros/liens externes/
+    zip bomb refusés) et dimensions du tableau sont contrôlés avant et
+    après parsing ; un bouton masqué ne suffit jamais.
+    """
+    require(role, "import")
+    for permission in permissions:
+        require(role, permission)
     try:
-        pos = file.tell()
-        head = file.read(512)
-        file.seek(pos)
+        data = file.getvalue()
     except Exception:
-        head = b""
-    suffix = validate_upload(file.name, getattr(file, "size", 0), head)
+        pos = file.tell()
+        data = file.read()
+        file.seek(pos)
+    suffix = validate_upload(file.name, len(data), data[:512])
     if suffix == "csv":
-        return pd.read_csv(file, sep=None, engine="python", on_bad_lines="error")
-    return pd.read_excel(file, engine="openpyxl")
+        frame = pd.read_csv(io.BytesIO(data), sep=None, engine="python",
+                            on_bad_lines="error")
+    else:
+        validate_xlsx_archive(data)
+        frame = pd.read_excel(io.BytesIO(data), engine="openpyxl")
+    validate_table_shape(len(frame), len(frame.columns))
+    return frame
+
+
+def export_csv_download(label, frame, filename, key):
+    """Export CSV réservé à la permission export, formules neutralisées."""
+    require(role, "export")
+    st.download_button(label, safe_export_frame(frame).to_csv(index=False).encode("utf-8-sig"),
+                       filename, "text/csv", key=key)
 
 
 df = None
@@ -292,7 +324,7 @@ elif demo or st.session_state.get("demo"):
 
 if employees_file is not None:
     try:
-        employees = preprocess_employees(read_table(employees_file).astype(str))
+        employees = preprocess_employees(read_table(employees_file, "salaries").astype(str))
         audit("Import fiches salariés", employees_file.name)
     except Exception as e:  # noqa: BLE001
         st.error(safe_error_message("Import salariés", e))
@@ -327,7 +359,7 @@ if suppliers is not None:
 
 if chantiers_file is not None:
     try:
-        chantiers = preprocess_chantiers(read_table(chantiers_file))
+        chantiers = preprocess_chantiers(read_table(chantiers_file, "prevision"))
         audit("Import chantiers", f"{chantiers_file.name} · {len(chantiers)} ligne(s)")
     except Exception as e:  # noqa: BLE001
         st.error(safe_error_message("Import chantiers", e))
@@ -335,7 +367,7 @@ if chantiers_file is not None:
 
 if chantier_costs_file is not None:
     try:
-        chantier_costs = read_table(chantier_costs_file)
+        chantier_costs = read_table(chantier_costs_file, "prevision")
         audit("Import coûts chantiers", f"{chantier_costs_file.name} · {len(chantier_costs)} ligne(s)")
     except Exception as e:  # noqa: BLE001
         st.error(safe_error_message("Import coûts chantiers", e))
@@ -351,7 +383,7 @@ if invoices_file is not None:
 for _mod, _file in btp_files.items():
     if _file is not None:
         try:
-            btp_data[_mod] = normalize_btp(read_table(_file), _mod)
+            btp_data[_mod] = normalize_btp(read_table(_file, "prevision"), _mod)
             audit(f"Import BTP {_mod}", f"{_file.name} · {len(btp_data[_mod])} ligne(s)")
             _rej = btp_data[_mod].attrs.get("rejected_rows", [])
             if _rej:
@@ -397,6 +429,7 @@ if df is not None and can(role, "backup"):
                          "revenue_change_pct": int(st.session_state.get("forecast_revenue_change", 0))}}
         _match_decisions = decisions_to_json(st.session_state.get("decisions_rapprochement", []))
         _detection_decisions = st.session_state.get("detection_decisions", {})
+        require(role, "backup")
         st.download_button("⬇️ Sauvegarde locale complète (JSON)",
                            build_backup(_local, rules, st.session_state.get("username", ""),
                                         decisions=_detection_decisions, settings=_settings,
@@ -412,6 +445,7 @@ if df is not None and can(role, "backup"):
             if len(_backup_password) < 8:
                 st.caption("Mot de passe trop court pour chiffrer (8 caractères minimum).")
             else:
+                require(role, "backup")
                 st.download_button(
                     "⬇️ Sauvegarde locale chiffrée (JSON)",
                     build_backup(_local, rules, st.session_state.get("username", ""),
@@ -424,6 +458,7 @@ if df is not None and can(role, "backup"):
                                          max_upload_size=20, key="restore_backup")
         if _restore_file is not None:
             try:
+                require(role, "restore")
                 _raw = _restore_file.getvalue()
                 validate_upload(_restore_file.name, len(_raw), _raw[:512],
                                 allowed=("json",), max_bytes=MAX_BACKUP_BYTES)
@@ -437,6 +472,7 @@ if df is not None and can(role, "backup"):
                 st.caption(f"Sauvegarde du {_payload['created_at']} : {_counts}. "
                            "Intégrité vérifiée.")
                 # Sauvegarde de l'état courant avant tout remplacement.
+                require(role, "backup")
                 st.download_button(
                     "⬇️ Sauvegarder l'état actuel avant restauration",
                     build_backup(_local, rules, st.session_state.get("username", ""),
@@ -498,6 +534,7 @@ if df is None and can(role, "restore"):
                                       max_upload_size=20, key="restore_backup_cold")
         if _cold_file is not None:
             try:
+                require(role, "restore")
                 _cold_raw = _cold_file.getvalue()
                 validate_upload(_cold_file.name, len(_cold_raw), _cold_raw[:512],
                                 allowed=("json",), max_bytes=MAX_BACKUP_BYTES)
@@ -634,37 +671,57 @@ tab_ops = tabs.get("🏢 Clients & fournisseurs")
 # --- Onglet Dirigeant : synthèse, point bas, alertes ---
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
-    ex = executive_summary(df, unpaid_invoices, employees, opening_balance=opening_balance, supplier_payments=supplier_schedule(btp_data["achats"]), transfers=_transfers_all, transfer_decisions=_decisions)
+    ex = executive_summary(
+        df,
+        unpaid_invoices if can(role, "impayes") or can(role, "prevision") else None,
+        employees if can(role, "salaries") or can(role, "prevision") else None,
+        opening_balance=opening_balance,
+        supplier_payments=supplier_schedule(btp_data["achats"]) if can(role, "prevision") else None,
+        transfers=_transfers_all, transfer_decisions=_decisions)
     d1, d2, d3 = st.columns(3)
     d1.metric("💶 Solde", fmt_eur(ex['solde']), border=True, help="Solde d'ouverture plus mouvements importés.")
     d2.metric("⏳ Autonomie", f"{str(ex['runway_mois']).replace('.', ',')} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
-    d3.metric("🔮 Projeté 13 sem.", fmt_eur(ex['solde_13_semaines']), border=True, help="Prévision glissante, paie programmée incluse si salariés chargés.")
-    if ex["prochaine_paie"]:
+    d3.metric("🔮 Projeté 13 sem.",
+              fmt_eur(ex['solde_13_semaines']) if can(role, "prevision") else "—",
+              border=True, help="Prévision glissante, réservée aux rôles user et admin.")
+    if ex["prochaine_paie"] and can(role, "salaries"):
         st.write(f"**Prochaine paie** : {ex['prochaine_paie']['montant']:,.0f} € le "
                  f"{ex['prochaine_paie']['date'].strftime('%d/%m/%Y')}".replace(",", " "))
-    if ex["plus_gros_impaye"]:
+    if ex["plus_gros_impaye"] and can(role, "impayes"):
         st.write(f"**Plus gros impayé** : {ex['plus_gros_impaye']['client']} — "
                  f"{ex['plus_gros_impaye']['montant']:,.0f} €".replace(",", " "))
-    weekly_dir = weekly_forecast_with_payroll(df, unpaid_invoices, employees, opening_balance=opening_balance, supplier_payments=supplier_schedule(btp_data["achats"]), transfers=_transfers_all, transfer_decisions=_decisions)
-    balance_chart = alt.Chart(weekly_dir).mark_area(
-        line={"color": "#2563EB"}, color=alt.Gradient(
-            gradient="linear",
-            stops=[alt.GradientStop(color="#2563EB", offset=0),
-                   alt.GradientStop(color="#DBEAFE", offset=1)],
-            x1=1, x2=1, y1=1, y2=0)).encode(
-        x=alt.X("debut:T", title="Semaine"),
-        y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)),
-        tooltip=["semaine:Q", alt.Tooltip("solde_projete:Q", format=",.0f")])
-    lowest = weekly_dir.loc[weekly_dir["solde_projete"].idxmin()]
-    st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines", background="transparent"),
-                    width="stretch")
-    st.caption(f"Point bas projeté : {fmt_eur(lowest['solde_projete'])} en semaine {int(lowest['semaine'])} "
-               f"({pd.Timestamp(lowest['debut']).strftime('%d/%m/%Y')}). Prévisionnel, pas un solde bancaire.")
+    if can(role, "prevision"):
+        weekly_dir = weekly_forecast_with_payroll(
+            df,
+            unpaid_invoices if can(role, "impayes") or can(role, "prevision") else None,
+            employees if can(role, "salaries") or can(role, "prevision") else None,
+            opening_balance=opening_balance,
+            supplier_payments=supplier_schedule(btp_data["achats"]) if can(role, "prevision") else None,
+            transfers=_transfers_all, transfer_decisions=_decisions)
+        balance_chart = alt.Chart(weekly_dir).mark_area(
+            line={"color": "#2563EB"}, color=alt.Gradient(
+                gradient="linear",
+                stops=[alt.GradientStop(color="#2563EB", offset=0),
+                       alt.GradientStop(color="#DBEAFE", offset=1)],
+                x1=1, x2=1, y1=1, y2=0)).encode(
+            x=alt.X("debut:T", title="Semaine"),
+            y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)),
+            tooltip=["semaine:Q", alt.Tooltip("solde_projete:Q", format=",.0f")])
+        lowest = weekly_dir.loc[weekly_dir["solde_projete"].idxmin()]
+        st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines", background="transparent"),
+                        width="stretch")
+        st.caption(f"Point bas projeté : {fmt_eur(lowest['solde_projete'])} en semaine {int(lowest['semaine'])} "
+                   f"({pd.Timestamp(lowest['debut']).strftime('%d/%m/%Y')}). Prévisionnel, pas un solde bancaire.")
     # --- Synthèse modules réels ; « non renseigné » quand la donnée manque ---
     # Données complètes + filtres : les cartes sont filtrées, le solde et
     # la prévision 13 semaines restent globaux (garantie lot H, testée).
-    dash = executive_dashboard(df, unpaid_invoices, employees, btp_data["achats"],
-                               chantiers, chantier_costs,
+    dash = executive_dashboard(
+        df,
+        unpaid_invoices if can(role, "impayes") else None,
+        employees if can(role, "salaries") else None,
+        btp_data["achats"] if can(role, "prevision") else None,
+        chantiers if can(role, "prevision") else None,
+        chantier_costs if can(role, "prevision") else None,
                                opening_balance=opening_balance,
                                filters=cross_filters, transfers=_transfers_all,
                                transfer_decisions=_decisions)
@@ -701,10 +758,17 @@ with tab_dir:
             st.warning(f"⚠️ {risque['chantier']} : {' ; '.join(risque['motifs'])} → onglet 🏗️ Chantiers")
     # --- Centre de notifications centralisé, trié par priorité ---
     st.subheader("🔔 Centre de notifications")
-    _notifs = notifications(df, unpaid_invoices, employees, btp_data["achats"],
-                            chantiers, chantier_costs,
-                            btp_data["documents"], btp_data["echeances"],
-                            st.session_state.get("validations_locales", btp_data["validations"]),
+    _notifs = notifications(
+        df,
+        unpaid_invoices if can(role, "impayes") else None,
+        employees if can(role, "salaries") else None,
+        btp_data["achats"] if can(role, "prevision") else None,
+        chantiers if can(role, "prevision") else None,
+        chantier_costs if can(role, "prevision") else None,
+        btp_data["documents"] if can(role, "prevision") else None,
+        btp_data["echeances"] if can(role, "prevision") else None,
+        st.session_state.get("validations_locales", btp_data["validations"])
+        if can(role, "validations") else None,
                             opening_balance=opening_balance, filters=cross_filters,
                             transfers=_transfers_all, transfer_decisions=_decisions)
     if filter_notice(cross_filters):
@@ -975,6 +1039,7 @@ if tab_imp is not None:
         for _rel_idx, (client, letter) in enumerate(all_reminders(unpaid).items()):
             with st.expander(f"Relance — {client}"):
                 st.text(letter)
+                require(role, "impayes")
                 st.download_button("⬇️ Télécharger la lettre", letter,
                                    file_name=f"relance-{client}.txt",
                                    key=f"relance-{_rel_idx}-{client}")
@@ -1284,8 +1349,9 @@ with tab_data:
                    "consolidés ; réinitialiser ou rejeter les réintègre immédiatement.")
 
     if can(role, "export"):
+        require(role, "export")
         buffer = io.BytesIO()
-        filtered.to_excel(buffer, index=False)
+        safe_export_frame(filtered).to_excel(buffer, index=False)
         st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")
     else:
         st.caption("Export réservé au rôle admin.")
@@ -1305,7 +1371,11 @@ if tab_ops is not None:
                 st.metric("Clients référencés", stats["total"])
                 st.caption(f"Actifs : {stats['actifs']} · Emails invalides : {stats['emails_invalides']} · Doublons potentiels : {stats['doublons']}")
                 st.dataframe(clients, width="stretch", hide_index=True)
-                st.download_button("Exporter les clients (CSV)", clients.to_csv(index=False).encode("utf-8-sig"), "clients_export.csv", "text/csv", key="export_clients")
+                if can(role, "export"):
+                    export_csv_download("Exporter les clients (CSV)", clients,
+                                        "clients_export.csv", "export_clients")
+                else:
+                    st.caption("Export réservé au rôle admin.")
         with supplier_col:
             st.markdown("#### Fournisseurs")
             if suppliers is None or suppliers.empty:
@@ -1315,7 +1385,11 @@ if tab_ops is not None:
                 st.metric("Fournisseurs référencés", stats["total"])
                 st.caption(f"Actifs : {stats['actifs']} · Emails invalides : {stats['emails_invalides']} · Doublons potentiels : {stats['doublons']}")
                 st.dataframe(suppliers, width="stretch", hide_index=True)
-                st.download_button("Exporter les fournisseurs (CSV)", suppliers.to_csv(index=False).encode("utf-8-sig"), "fournisseurs_export.csv", "text/csv", key="export_fournisseurs")
+                if can(role, "export"):
+                    export_csv_download("Exporter les fournisseurs (CSV)", suppliers,
+                                        "fournisseurs_export.csv", "export_fournisseurs")
+                else:
+                    st.caption("Export réservé au rôle admin.")
         st.divider()
         st.subheader("Contrôle des coûts par chantier")
         if chantier_costs is None or chantier_costs.empty:
@@ -1346,4 +1420,8 @@ if tab_ops is not None:
             c2.metric("Engagé", f"{total_committed:,.0f} €".replace(",", " "), delta=f"{total_committed-total_budget:+,.0f} € vs budget".replace(",", " "), delta_color="inverse")
             c3.metric("Déjà payé", f"{total_paid:,.0f} €".replace(",", " "))
             st.dataframe(cost_report, width="stretch", hide_index=True)
-            st.download_button("Exporter le contrôle des coûts (CSV)", cost_report.to_csv(index=False).encode("utf-8-sig"), "controle_couts_chantiers.csv", "text/csv", key="export_chantier_costs")
+            if can(role, "export"):
+                export_csv_download("Exporter le contrôle des coûts (CSV)", cost_report,
+                                    "controle_couts_chantiers.csv", "export_chantier_costs")
+            else:
+                st.caption("Export réservé au rôle admin.")
