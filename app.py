@@ -349,16 +349,17 @@ st.caption(f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y
 k = kpis(filtered)
 delta = period_delta(df, start, end)
 health = health_indicators(df, unpaid_invoices, opening_balance=opening_balance)
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Total encaissé", fmt_eur(k['received']), border=True, help="Encaissements sur la période sélectionnée.",
+c1, c2, c3 = st.columns(3)
+c4, c5 = st.columns(2)
+c1.metric("Encaissé", fmt_eur(k['received']), border=True, help="Encaissements sur la période sélectionnée.",
           delta=f"{delta['encaissements_pct']:+.1f} % vs période précédente" if delta['encaissements_pct'] is not None else None)
-c2.metric("Total décaissé", fmt_eur(abs(k['spent'])), border=True, help="Décaissements sur la période sélectionnée.",
+c2.metric("Décaissé", fmt_eur(abs(k['spent'])), border=True, help="Décaissements sur la période sélectionnée.",
           delta=f"{delta['decaissements_pct']:+.1f} % vs période précédente" if delta['decaissements_pct'] is not None else None,
           delta_color="inverse")
-c3.metric("Solde net de la période", fmt_eur(k['net']), border=True, help="Encaissé moins décaissé sur la période.")
-c4.metric("Autonomie de trésorerie", f"{str(health['runway_mois']).replace('.', ',')} mois" if health['runway_mois'] else "—", border=True,
+c3.metric("Solde net", fmt_eur(k['net']), border=True, help="Encaissé moins décaissé sur la période.")
+c4.metric("Autonomie", f"{str(health['runway_mois']).replace('.', ',')} mois" if health['runway_mois'] else "—", border=True,
           help="Solde rapporté aux décaissements mensuels moyens des 3 derniers mois.")
-c5.metric("Retard moyen de paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—", border=True,
+c5.metric("Retard paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—", border=True,
           help="Ancienneté moyenne des factures clients en retard.")
 
 tab_labels = ["🧭 Dirigeant", "📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties"]
@@ -395,9 +396,9 @@ with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
     ex = executive_summary(df, unpaid_invoices, employees, opening_balance=opening_balance)
     d1, d2, d3 = st.columns(3)
-    d1.metric("💶 Combien il reste", fmt_eur(ex['solde']), border=True, help="Solde d'ouverture plus mouvements importés.")
-    d2.metric("⏳ Combien de temps ça tient", f"{str(ex['runway_mois']).replace('.', ',')} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
-    d3.metric("🔮 Solde projeté à 13 semaines", fmt_eur(ex['solde_13_semaines']), border=True, help="Prévision glissante, paie programmée incluse si salariés chargés.")
+    d1.metric("💶 Solde", fmt_eur(ex['solde']), border=True, help="Solde d'ouverture plus mouvements importés.")
+    d2.metric("⏳ Autonomie", f"{str(ex['runway_mois']).replace('.', ',')} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
+    d3.metric("🔮 Projeté 13 sem.", fmt_eur(ex['solde_13_semaines']), border=True, help="Prévision glissante, paie programmée incluse si salariés chargés.")
     if ex["prochaine_paie"]:
         st.write(f"**Prochaine paie** : {ex['prochaine_paie']['montant']:,.0f} € le "
                  f"{ex['prochaine_paie']['date'].strftime('%d/%m/%Y')}".replace(",", " "))
@@ -415,7 +416,7 @@ with tab_dir:
         y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)),
         tooltip=["semaine:Q", alt.Tooltip("solde_projete:Q", format=",.0f")])
     lowest = weekly_dir.loc[weekly_dir["solde_projete"].idxmin()]
-    st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines"),
+    st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines", background="transparent"),
                     width="stretch")
     st.caption(f"Point bas projeté : {fmt_eur(lowest['solde_projete'])} en semaine {int(lowest['semaine'])} "
                f"({pd.Timestamp(lowest['debut']).strftime('%d/%m/%Y')}). Prévisionnel, pas un solde bancaire.")
