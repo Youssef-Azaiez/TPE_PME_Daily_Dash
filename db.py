@@ -19,13 +19,13 @@ def supabase_config(secrets: dict | None = None) -> tuple[str, str] | None:
     return (url, key) if url and key else None
 
 
-def _request(config, method, path, payload=None):
+def _request(config, method, path, payload=None, prefer="return=minimal"):
     url, key = config
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
         f"{url}/rest/v1/{path}", data=data, method=method,
         headers={"apikey": key, "Authorization": f"Bearer {key}",
-                 "Content-Type": "application/json", "Prefer": "return=minimal"})
+                 "Content-Type": "application/json", "Prefer": prefer})
     with urllib.request.urlopen(req, timeout=5) as resp:
         body = resp.read().decode()
         return json.loads(body) if body else None
@@ -74,7 +74,8 @@ def save_state(config, key: str, data: dict, updated_by: str = "") -> bool:
         return False
     try:
         _request(config, "POST", "app_state?on_conflict=id",
-                 {"id": key, "data": data, "updated_by": updated_by})
+                 {"id": key, "data": data, "updated_by": updated_by},
+                 prefer="resolution=merge-duplicates,return=minimal")
         return True
     except Exception:
         return False

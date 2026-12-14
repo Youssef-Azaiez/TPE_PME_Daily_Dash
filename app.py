@@ -352,7 +352,7 @@ if df is not None and can(role, "prevision"):
             for name, frame in (("transactions", df), ("factures", invoices),
                                 ("salaries", employees), ("chantiers", chantiers)):
                 if frame is not None:
-                    payload[name] = frame.astype(object).where(pd.notna(frame), None).to_dict("records")
+                    payload[name] = frame.astype(str).where(pd.notna(frame), None).to_dict("records")
             ok = save_state(supabase_config(configured_secrets), "donnees-metier",
                             payload, st.session_state.get("username", ""))
             if ok:
