@@ -31,13 +31,21 @@ def test_rapprochement_zero_negatif_et_vide():
 
 
 def test_rapprochement_partiels_en_chaine_et_dates_extremes():
+    # Partiels en chaîne à dates cohérentes : soldée exactement.
     out = match_invoices(
-        _tx([("Alpha", 100.0, "2020-01-01"), ("Alpha", 200.0, "2026-06-01"),
-             ("Alpha", 700.0, "2030-12-31")]),
+        _tx([("Alpha", 100.0, "2026-01-05"), ("Alpha", 200.0, "2026-01-15"),
+             ("Alpha", 700.0, "2026-06-01")]),
         _inv([("Alpha", 1000.0, "2026-01-31")]))
     row = out.iloc[0]
     assert row["statut_rapprochement"] == "soldee" and row["solde_restant"] == 0.0
     assert len(row["paiements"]) == 3
+    # Dates extrêmes (défaut lot A) : réservées « À vérifier », jamais soldées.
+    out = match_invoices(
+        _tx([("Alpha", 100.0, "2020-01-01"), ("Alpha", 700.0, "2030-12-31")]),
+        _inv([("Alpha", 1000.0, "2026-01-31")]))
+    row = out.iloc[0]
+    assert row["statut_rapprochement"] == "a_valider"
+    assert row["montant_encaisse"] == 0.0 and len(row["paiements_a_rapprocher"]) == 2
 
 
 def test_scenarios_ordonnes_donnees_vides_et_extremes():

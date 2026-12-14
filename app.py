@@ -29,7 +29,8 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
                   caution_alerts, validation_queue,
                   chantier_analysis, collection_plan, detect_columns, document_completeness,
-                  executive_summary, health_indicators, match_invoices, merge_accounts, monthly_cashflow,
+                  executive_summary, health_indicators, invoice_key, make_decision, match_invoices,
+                  merge_accounts, monthly_cashflow,
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
                   contract_alerts, data_freshness, office_expenses, preprocess_chantiers, purchase_summary, validate_employees,
                   weekly_forecast_with_payroll,
@@ -495,7 +496,8 @@ if filtered.empty:
 
 unpaid_invoices = invoices
 if invoices is not None and len(invoices):
-    _matched = match_invoices(df, invoices)
+    _matched = match_invoices(df, invoices,
+                              decisions=st.session_state.get("decisions_rapprochement", []))
     unpaid_invoices = _matched[~_matched["rapprochee"]].copy()
     # Paiements partiels : seul le solde restant est encore attendu.
     if "solde_restant" in unpaid_invoices.columns:
@@ -766,7 +768,8 @@ if tab_imp is not None:
         st.info("Chargez un fichier de factures clients (client, montant TTC, date d'échéance, statut) "
                 "dans la barre latérale pour suivre les impayés, ou lancez la démonstration.")
     else:
-        matched = match_invoices(df, invoices)
+        matched = match_invoices(df, invoices,
+                                 decisions=st.session_state.get("decisions_rapprochement", []))
         unpaid = matched[~matched["rapprochee"]].drop(columns=["rapprochee", "date_encaissement"])
         st.caption(f"Rapprochement automatique : {int(matched['rapprochee'].sum())} facture(s) "
                    f"retrouvée(s) dans les encaissements bancaires, exclue(s) des impayés ci-dessous. "
@@ -787,13 +790,47 @@ if tab_imp is not None:
                     st.caption(f"{_row['client']} — candidat {_cand['montant']:,.2f} € "
                                f"le {pd.Timestamp(_cand['date']).strftime('%d/%m/%Y')} "
                                f"({_cand['contrepartie']}) : {_cand['motif']}.")
+                    if can(role, "validations"):
+                        _k = f"{invoice_key(_row)}|{_cand['date']}|{_cand['montant']}"
+                        _b1, _b2 = st.columns(2)
+                        if _b1.button("✅ Affecter à cette facture", key=f"aff-{_k}"):
+                            _dec = st.session_state.setdefault("decisions_rapprochement", [])
+                            _dec.append(make_decision("affecter", invoice_key(_row),
+                                                      _cand["date"], _cand["montant"],
+                                                      _cand["contrepartie"], _cand["motif"]))
+                            audit("Rapprochement manuel", f"{_row['client']} {_cand['montant']:.2f} €")
+                            st.rerun()
+                        if _b2.button("🚫 Rejeter ce candidat", key=f"rej-{_k}"):
+                            _dec = st.session_state.setdefault("decisions_rapprochement", [])
+                            _dec.append(make_decision("rejeter", invoice_key(_row),
+                                                      _cand["date"], _cand["montant"],
+                                                      _cand["contrepartie"], _cand["motif"]))
+                            audit("Candidat rapprochement rejeté",
+                                  f"{_row['client']} {_cand['montant']:.2f} €")
+                            st.rerun()
         with st.expander("Historique des paiements rapprochés par facture"):
             for _, _row in matched.iterrows():
-                if _row["paiements"]:
-                    _hist = " · ".join(
-                        f"{pd.Timestamp(p['date']).strftime('%d/%m/%Y')} : {p['montant']:,.2f} €"
-                        for p in _row["paiements"])
-                    st.caption(f"{_row['client']} ({_row['statut_libelle']}) — {_hist}")
+                for _pay in _row["paiements"]:
+                    _tag = " (manuel)" if _pay.get("manuel") else ""
+                    st.caption(f"{_row['client']} ({_row['statut_libelle']}) — "
+                               f"{pd.Timestamp(_pay['date']).strftime('%d/%m/%Y')} : "
+                               f"{_pay['montant']:,.2f} €{_tag}")
+                    if can(role, "validations"):
+                        _k = f"{invoice_key(_row)}|{_pay['date']}|{_pay['montant']}"
+                        if st.button("↩️ Désaffecter (corriger)", key=f"des-{_k}"):
+                            _dec = st.session_state.setdefault("decisions_rapprochement", [])
+                            _dec.append(make_decision("desaffecter", invoice_key(_row),
+                                                      _pay["date"], _pay["montant"],
+                                                      _pay["contrepartie"]))
+                            audit("Désaffectation rapprochement",
+                                  f"{_row['client']} {_pay['montant']:.2f} €")
+                            st.rerun()
+            if st.session_state.get("decisions_rapprochement") and can(role, "validations"):
+                st.caption(f"{len(st.session_state['decisions_rapprochement'])} décision(s) "
+                           "manuelle(s) de rapprochement en session, réversibles.")
+                if st.button("Réinitialiser les décisions manuelles"):
+                    st.session_state["decisions_rapprochement"] = []
+                    st.rerun()
         summary = overdue_summary(unpaid)
         i1, i2, i3 = st.columns(3)
         i1.metric("Factures impayées", summary["overdue_count"])

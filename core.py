@@ -259,6 +259,8 @@ INVOICE_ALIASES = {
     "due_date": ["date d'echeance", "echeance", "date echeance", "due date"],
     "invoice": ["numero", "numero de facture", "facture", "reference"],
     "status": ["statut", "etat", "status"],
+    "issue_date": ["date d'emission", "date emission", "date de facture",
+                   "date facture", "date d'edition", "issue date"],
 }
 
 
@@ -287,6 +289,8 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
         if col in df.columns:
             df[col] = df[col].map(parse_amount)
     df["due_date"] = _date_series(df["due_date"])
+    if "issue_date" in df.columns:
+        df["issue_date"] = _date_series(df["issue_date"])
     if "status" not in df.columns:
         df["status"] = "à payer"
     if "invoice" not in df.columns:
@@ -393,8 +397,58 @@ STATUTS_RAPPROCHEMENT = {
 }
 
 
+def invoice_key(row) -> str:
+    """Identifiant stable d'une facture pour les décisions manuelles."""
+    ref = str(row.get("invoice", "") or "").strip()
+    if ref:
+        return f"ref:{normalize(ref).replace(' ', '')}"
+    due = row.get("due_date")
+    due_txt = pd.Timestamp(due).strftime("%Y-%m-%d") if pd.notna(due) else ""
+    return f"client:{normalize(row.get('client', ''))}|{due_txt}"
+
+
+def credit_key(date, montant, contrepartie) -> str:
+    """Identifiant stable d'un encaissement pour les décisions manuelles."""
+    date_txt = pd.Timestamp(date).strftime("%Y-%m-%d") if pd.notna(date) else ""
+    return f"{date_txt}|{round(float(montant), 2):.2f}|{normalize(contrepartie)}"
+
+
+def make_decision(action: str, facture: str, date, montant, contrepartie,
+                  motif: str = "") -> dict:
+    """Décision manuelle de rapprochement, sérialisable en JSON (sauvegarde).
+
+    action : « affecter » (valider le candidat pour cette facture),
+    « desaffecter » (corriger une affectation automatique erronée),
+    « rejeter » (ne plus proposer ce candidat pour cette facture).
+    """
+    if action not in ("affecter", "desaffecter", "rejeter"):
+        raise ValueError(f"Action de rapprochement inconnue : {action}")
+    return {"action": action, "facture": facture,
+            "encaissement": credit_key(date, montant, contrepartie),
+            "date": pd.Timestamp(date).strftime("%Y-%m-%d") if pd.notna(date) else "",
+            "montant": round(float(montant), 2),
+            "contrepartie": str(contrepartie), "motif": motif}
+
+
+def decisions_to_json(decisions) -> list:
+    """Structure de décisions prête pour la sauvegarde locale (lot E)."""
+    return [dict(d) for d in (decisions or [])]
+
+
+def decisions_from_json(data) -> list:
+    """Relit des décisions sauvegardées, en ignorant les entrées invalides."""
+    out = []
+    for d in data or []:
+        if isinstance(d, dict) and d.get("action") in ("affecter", "desaffecter", "rejeter") \
+                and d.get("facture") and d.get("encaissement"):
+            out.append(dict(d))
+    return out
+
+
 def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
-                   tolerance: float = 0.01) -> pd.DataFrame:
+                   tolerance: float = 0.01, decisions=None,
+                   fenetre_avant_jours: int = 180,
+                   fenetre_apres_jours: int = 365) -> pd.DataFrame:
     """Rapproche les factures des encaissements, paiements partiels inclus.
 
     Règles fondamentales :
@@ -411,7 +465,15 @@ def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
     - le montant déjà déclaré réglé dans le fichier factures réduit le
       restant dû sans consommer d'encaissement bancaire ;
     - une facture en litige (statut fourni) n'est jamais rapprochée
-      automatiquement.
+      automatiquement ;
+    - contrôle chronologique : un encaissement antérieur à la date
+      d'émission de la facture, ou éloigné de l'échéance de plus de
+      fenetre_avant_jours avant / fenetre_apres_jours après, n'est jamais
+      affecté automatiquement : candidat « À vérifier » avec motif ;
+    - décisions manuelles (voir make_decision) : « affecter » valide un
+      candidat pour une facture précise, « desaffecter » corrige une
+      affectation automatique, « rejeter » écarte un candidat. Aucun
+      rapprochement n'est irréversible : changer la décision suffit.
 
     Colonnes ajoutées : montant_initial, montant_declare_regle,
     montant_encaisse (banque), montant_regle (déclaré + banque),
@@ -447,22 +509,72 @@ def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
             "tokens": tokens(inv["client"]),
             "ref": normalize(inv.get("invoice", "")).replace(" ", ""),
             "litige": any(w in status_raw for w in ("litige", "conteste", "contentieux")),
+            "due": pd.Timestamp(inv["due_date"]) if pd.notna(inv.get("due_date")) else pd.NaT,
+            "issue": pd.Timestamp(inv["issue_date"]) if pd.notna(inv.get("issue_date")) else pd.NaT,
+            "key": invoice_key(inv),
         }
+
+    decisions = decisions_from_json(decisions)
+    dec_by_pair = {(d["facture"], d["encaissement"]): d["action"] for d in decisions}
+
+    def decision_for(st, idx):
+        tx = credits.loc[idx]
+        return dec_by_pair.get((st["key"], credit_key(tx["date"], tx["amount"],
+                                                      tx["counterparty"])))
+
+    def chrono_motif(st, idx):
+        """None si la date est cohérente, sinon le motif de réserve."""
+        date = pd.Timestamp(credits.loc[idx, "date"])
+        if pd.isna(date):
+            return "Date d'encaissement illisible"
+        if pd.notna(st["issue"]) and date < st["issue"]:
+            return (f"Encaissement antérieur à l'émission de la facture "
+                    f"({st['issue'].strftime('%d/%m/%Y')})")
+        if pd.notna(st["due"]):
+            if date < st["due"] - pd.Timedelta(days=fenetre_avant_jours):
+                return (f"Encaissement très antérieur à l'échéance "
+                        f"({st['due'].strftime('%d/%m/%Y')}, plus de "
+                        f"{fenetre_avant_jours} jours avant)")
+            if date > st["due"] + pd.Timedelta(days=fenetre_apres_jours):
+                return (f"Encaissement très postérieur à l'échéance "
+                        f"({st['due'].strftime('%d/%m/%Y')}, plus de "
+                        f"{fenetre_apres_jours} jours après)")
+        return None
+
+    def add_candidate(st, idx, motif):
+        tx = credits.loc[idx]
+        key = (str(tx["date"]), round(float(tx["amount"]), 2), tx["counterparty"])
+        if any((str(c["date"]), c["montant"], c["contrepartie"]) == key
+               for c in st["candidates"]):
+            return
+        st["candidates"].append({"date": tx["date"],
+                                 "montant": round(float(tx["amount"]), 2),
+                                 "contrepartie": tx["counterparty"], "motif": motif})
 
     def matches(st, idx) -> bool:
         if st["tokens"] & credit_tokens[idx]:
             return True
         return bool(st["ref"]) and len(st["ref"]) > 3 and st["ref"] in credit_ref[idx]
 
-    def allocate(st, idx):
+    def allocate(st, idx, manuel=False):
         tx = credits.loc[idx]
         amount = round(float(tx["amount"]), 2)
         credits.loc[idx, "used"] = True
         st["payments"].append({"date": tx["date"], "montant": amount,
-                               "contrepartie": tx["counterparty"]})
+                               "contrepartie": tx["counterparty"],
+                               "manuel": manuel})
         st["remaining"] = round(st["remaining"] - amount, 2)
 
     active = [state[pos] for pos in order if not state[pos]["litige"]]
+
+    # Passe 0 : affectations manuelles validées explicitement. Elles priment
+    # sur l'automatique, y compris hors fenêtre chronologique ou au-delà du
+    # restant (trop-perçu signalé par un solde restant nul). Un encaissement
+    # déjà consommé par une autre décision n'est jamais réutilisé.
+    for st in active:
+        for idx in list(credits.index[~credits["used"]]):
+            if decision_for(st, idx) == "affecter" and matches(st, idx):
+                allocate(st, idx, manuel=True)
 
     # Passe 1 : montants exacts. Si le même encaissement peut solder
     # plusieurs factures du même client, il est réservé « à vérifier »
@@ -474,8 +586,16 @@ def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
             amount = round(float(credits.loc[idx, "amount"]), 2)
             if abs(amount - st["remaining"]) > tolerance or not matches(st, idx):
                 continue
+            if decision_for(st, idx) in ("desaffecter", "rejeter"):
+                continue
+            motif = chrono_motif(st, idx)
+            if motif:
+                add_candidate(st, idx, motif)
+                continue
             rivals = [o for o in active if o is not st and o["remaining"] > tolerance
-                      and abs(amount - o["remaining"]) <= tolerance and matches(o, idx)]
+                      and abs(amount - o["remaining"]) <= tolerance and matches(o, idx)
+                      and chrono_motif(o, idx) is None
+                      and decision_for(o, idx) not in ("desaffecter", "rejeter")]
             if rivals:
                 credits.loc[idx, "used"] = True  # réservé, jamais compté deux fois
                 cand = {"date": credits.loc[idx, "date"], "montant": amount,
@@ -497,21 +617,28 @@ def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
                 break
             if not matches(st, idx):
                 continue
+            if decision_for(st, idx) in ("desaffecter", "rejeter"):
+                continue
+            motif = chrono_motif(st, idx)
+            if motif:
+                add_candidate(st, idx, motif)
+                continue
             amount = round(float(credits.loc[idx, "amount"]), 2)
             if amount <= st["remaining"] + tolerance:
                 allocate(st, idx)
             else:
-                st["candidates"].append(
-                    {"date": credits.loc[idx, "date"], "montant": amount,
-                     "contrepartie": credits.loc[idx, "counterparty"],
-                     "motif": "Encaissement supérieur au solde restant"})
+                add_candidate(st, idx, "Encaissement supérieur au solde restant")
 
     # Un candidat finalement affecté à une autre facture n'est plus à vérifier ici.
     allocated = {(str(p["date"]), p["montant"], p["contrepartie"])
                  for st in state.values() for p in st["payments"]}
     for st in state.values():
-        st["candidates"] = [c for c in st["candidates"]
-                            if (str(c["date"]), c["montant"], c["contrepartie"]) not in allocated]
+        st["candidates"] = [
+            c for c in st["candidates"]
+            if (str(c["date"]), c["montant"], c["contrepartie"]) not in allocated
+            and dec_by_pair.get((st["key"], credit_key(c["date"], c["montant"],
+                                                       c["contrepartie"])))
+            not in ("desaffecter", "rejeter")]
 
     results = []
     for pos, (_, inv) in enumerate(inv_rows):
