@@ -887,19 +887,25 @@ if tab_imp is not None:
                        "encaissement supérieur au restant ou pouvant solder plusieurs factures. "
                        "Aucun montant n'a été comptabilisé pour ces candidats.")
             for _, _row in _a_verifier.iterrows():
+                for _alerte in _row.get("alertes_rapprochement", []) or []:
+                    st.caption(f"⚠️ {_row['client']} : {_alerte}")
                 for _cand in _row["paiements_a_rapprocher"]:
+                    _compte = f", compte {_cand['compte']}" if _cand.get("compte") else ""
                     st.caption(f"{_row['client']} — candidat {_cand['montant']:,.2f} € "
                                f"le {pd.Timestamp(_cand['date']).strftime('%d/%m/%Y')} "
-                               f"({_cand['contrepartie']}) : {_cand['motif']}.")
+                               f"({_cand['contrepartie']}{_compte}) : {_cand['motif']}.")
                     if can(role, "validations"):
-                        _k = f"{invoice_key(_row)}|{_cand['date']}|{_cand['montant']}"
+                        _k = f"{invoice_key(_row)}|{_cand.get('transaction_id', '')}"
                         _b1, _b2 = st.columns(2)
                         if _b1.button("✅ Affecter à cette facture", key=f"aff-{_k}"):
                             require(role, "validations")
                             _dec = st.session_state.setdefault("decisions_rapprochement", [])
                             _dec.append(make_decision("affecter", invoice_key(_row),
                                                       _cand["date"], _cand["montant"],
-                                                      _cand["contrepartie"], _cand["motif"]))
+                                                      _cand["contrepartie"], _cand["motif"],
+                                                      account=_cand.get("compte", ""),
+                                                      source_ref=_cand.get("reference_source", ""),
+                                                      transaction_id=_cand.get("transaction_id", "")))
                             audit("Rapprochement manuel", f"{_row['client']} {_cand['montant']:.2f} €")
                             st.rerun()
                         if _b2.button("🚫 Rejeter ce candidat", key=f"rej-{_k}"):
@@ -907,7 +913,10 @@ if tab_imp is not None:
                             _dec = st.session_state.setdefault("decisions_rapprochement", [])
                             _dec.append(make_decision("rejeter", invoice_key(_row),
                                                       _cand["date"], _cand["montant"],
-                                                      _cand["contrepartie"], _cand["motif"]))
+                                                      _cand["contrepartie"], _cand["motif"],
+                                                      account=_cand.get("compte", ""),
+                                                      source_ref=_cand.get("reference_source", ""),
+                                                      transaction_id=_cand.get("transaction_id", "")))
                             audit("Candidat rapprochement rejeté",
                                   f"{_row['client']} {_cand['montant']:.2f} €")
                             st.rerun()
@@ -919,13 +928,16 @@ if tab_imp is not None:
                                f"{pd.Timestamp(_pay['date']).strftime('%d/%m/%Y')} : "
                                f"{_pay['montant']:,.2f} €{_tag}")
                     if can(role, "validations"):
-                        _k = f"{invoice_key(_row)}|{_pay['date']}|{_pay['montant']}"
+                        _k = f"{invoice_key(_row)}|{_pay.get('transaction_id', '')}"
                         if st.button("↩️ Désaffecter (corriger)", key=f"des-{_k}"):
                             require(role, "validations")
                             _dec = st.session_state.setdefault("decisions_rapprochement", [])
                             _dec.append(make_decision("desaffecter", invoice_key(_row),
                                                       _pay["date"], _pay["montant"],
-                                                      _pay["contrepartie"]))
+                                                      _pay["contrepartie"],
+                                                      account=_pay.get("compte", ""),
+                                                      source_ref=_pay.get("reference_source", ""),
+                                                      transaction_id=_pay.get("transaction_id", "")))
                             audit("Désaffectation rapprochement",
                                   f"{_row['client']} {_pay['montant']:.2f} €")
                             st.rerun()

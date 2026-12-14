@@ -20,7 +20,7 @@ def test_categorize_keywords():
 
 def test_preprocess_and_kpis():
     df = preprocess(sample())
-    assert list(df.columns) == ["counterparty", "amount", "date", "category"]
+    assert list(df.columns) == ["counterparty", "amount", "date", "category", "transaction_id"]
     k = kpis(df)
     assert k == {"received": 10000.0, "spent": -4700.0, "net": 5300.0, "count": 4}
 
