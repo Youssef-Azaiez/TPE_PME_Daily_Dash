@@ -32,7 +32,17 @@ APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
-st.title("💰 Dashboard de trésorerie PME")
+st.markdown("""<div style="display:flex;align-items:center;gap:16px;margin:4px 0 2px 0">
+<svg width="58" height="58" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Logo TPE PME Daily Dash">
+<defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#7C5CFF"/><stop offset="1" stop-color="#00D4A6"/></linearGradient></defs>
+<rect x="2" y="2" width="60" height="60" rx="18" fill="url(#lg)"/>
+<path d="M14 42 L26 30 L34 36 L50 18" fill="none" stroke="#0B0B12" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="50" cy="18" r="4.5" fill="#0B0B12"/>
+<path d="M14 50 H50" stroke="#0B0B12" stroke-width="4" stroke-linecap="round" opacity=".55"/>
+</svg>
+<div><div style="font-size:1.9rem;font-weight:900;letter-spacing:-.02em;line-height:1.05">TPE PME <span style="background:linear-gradient(90deg,#7C5CFF,#00D4A6);-webkit-background-clip:text;background-clip:text;color:transparent">Daily Dash</span></div>
+<div style="color:#A7A9C2;font-weight:600">Trésorerie · Chantiers · Équipes · Échéances</div></div></div>""", unsafe_allow_html=True)
 st.markdown("""<style>
 :root { --card-radius: 20px; }
 [data-testid="stMetric"] {
@@ -187,6 +197,10 @@ elif role:
 if not role:
     st.info("🔐 Connectez-vous depuis le panneau latéral pour accéder au tableau de bord.")
     st.stop()
+_display_name = {"admin": "Admin", "user": "Utilisateur", "viewer": "Lecteur"}.get(
+    st.session_state.get("username", ""), st.session_state.get("username", "").title())
+st.markdown(f"### 👋 Bienvenue, {_display_name} <span style='color:#A7A9C2;font-size:.95rem'>· rôle {role}</span>",
+            unsafe_allow_html=True)
 
 with st.sidebar:
     st.header("📂 Données")
