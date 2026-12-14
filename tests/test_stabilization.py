@@ -58,9 +58,11 @@ def test_match_invoices_partial_remaining_and_no_double_use():
     inv = pd.DataFrame({"client": ["Alpha", "Alpha"], "amount": [1000.0, 250.0],
                         "due_date": pd.to_datetime(["2026-01-31", "2026-01-31"])})
     out = match_invoices(tx, inv)
-    assert out.iloc[0]["statut_rapprochement"] == "partielle"
-    assert out.iloc[0]["solde_restant"] == 750.0
-    assert out.iloc[1]["statut_rapprochement"] == "non_rapprochee"  # crédit déjà utilisé
+    # Lot B : le montant exact solde la facture de 250 en priorité ;
+    # l'encaissement n'est jamais réutilisé pour l'autre facture.
+    assert out.iloc[1]["statut_rapprochement"] == "soldee"
+    assert out.iloc[0]["statut_rapprochement"] == "non_rapprochee"
+    assert out["montant_encaisse"].sum() == 250.0
 
 
 def test_match_invoices_oversized_credit_needs_manual_validation():

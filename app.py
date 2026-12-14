@@ -92,6 +92,9 @@ LABELS = {
     "last_amount": "Dernier mois (€)", "variation_pct": "Écart vs moyenne (%)",
     "client": "Client", "invoice": "Facture", "due_date": "Échéance", "status": "Statut",
     "days_late": "Jours de retard", "factures": "Factures", "rapprochee": "Rapprochée",
+    "montant_initial": "Montant initial (€)", "montant_declare_regle": "Déjà déclaré réglé (€)",
+    "montant_encaisse": "Encaissé banque (€)", "montant_regle": "Total réglé (€)",
+    "solde_restant": "Solde restant (€)", "statut_libelle": "Rapprochement",
     "date_encaissement": "Date d'encaissement", "salarie": "Salarié", "niveau": "Niveau",
     "anomalie": "Anomalie", "alerte": "Alerte", "echeance": "Échéance",
     "nom": "Nom", "prenom": "Prénom", "poste": "Poste", "contrat": "Contrat",
@@ -682,9 +685,31 @@ if tab_imp is not None:
         matched = match_invoices(df, invoices)
         unpaid = matched[~matched["rapprochee"]].drop(columns=["rapprochee", "date_encaissement"])
         st.caption(f"Rapprochement automatique : {int(matched['rapprochee'].sum())} facture(s) "
-                   f"retrouvée(s) dans les encaissements bancaires, exclue(s) des impayés ci-dessous.")
-        if matched["rapprochee"].any():
-            show(matched[matched["rapprochee"]])
+                   f"retrouvée(s) dans les encaissements bancaires, exclue(s) des impayés ci-dessous. "
+                   "Un rapprochement approximatif n'est pas une validation comptable : "
+                   "les cas douteux sont signalés « À vérifier ».")
+        _cols = [c for c in ("invoice", "client", "due_date", "montant_initial",
+                             "montant_declare_regle", "montant_encaisse", "montant_regle",
+                             "solde_restant", "statut_libelle") if c in matched.columns]
+        st.subheader("Rapprochement des factures")
+        show(matched[_cols])
+        _a_verifier = matched[matched["statut_rapprochement"] == "a_valider"]
+        if len(_a_verifier):
+            st.warning(f"⚠️ {len(_a_verifier)} facture(s) à vérifier manuellement : "
+                       "encaissement supérieur au restant ou pouvant solder plusieurs factures. "
+                       "Aucun montant n'a été comptabilisé pour ces candidats.")
+            for _, _row in _a_verifier.iterrows():
+                for _cand in _row["paiements_a_rapprocher"]:
+                    st.caption(f"{_row['client']} — candidat {_cand['montant']:,.2f} € "
+                               f"le {pd.Timestamp(_cand['date']).strftime('%d/%m/%Y')} "
+                               f"({_cand['contrepartie']}) : {_cand['motif']}.")
+        with st.expander("Historique des paiements rapprochés par facture"):
+            for _, _row in matched.iterrows():
+                if _row["paiements"]:
+                    _hist = " · ".join(
+                        f"{pd.Timestamp(p['date']).strftime('%d/%m/%Y')} : {p['montant']:,.2f} €"
+                        for p in _row["paiements"])
+                    st.caption(f"{_row['client']} ({_row['statut_libelle']}) — {_hist}")
         summary = overdue_summary(unpaid)
         i1, i2, i3 = st.columns(3)
         i1.metric("Factures impayées", summary["overdue_count"])

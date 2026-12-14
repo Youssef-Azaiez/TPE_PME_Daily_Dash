@@ -291,8 +291,13 @@ def preprocess_invoices(df: pd.DataFrame) -> pd.DataFrame:
     status = df["status"].map(normalize)
     paid_statuses = {"payee", "paye", "reglee", "regle", "encaissee", "encaisse", "soldee", "solde", "paid", "settled", "closed", "annulee", "annule", "cancelled", "canceled", "void"}
     df = df[~status.isin(paid_statuses)].copy()
+    # Montant initial et part déjà déclarée réglée : conservés pour distinguer
+    # initial / réglé / restant ; "amount" reste le restant dû (compatibilité).
+    df["montant_initial"] = df["amount"].round(2)
+    df["montant_declare_regle"] = 0.0
     if "paid_amount" in df.columns:
         df["paid_amount"] = df["paid_amount"].fillna(0).clip(lower=0)
+        df["montant_declare_regle"] = df["paid_amount"].clip(upper=df["montant_initial"]).round(2)
         df["amount"] = (df["amount"] - df["paid_amount"]).clip(lower=0).round(2)
         df = df[df["amount"] > 0].copy()
     return df.drop(columns=["paid_amount"], errors="ignore").reset_index(drop=True)
@@ -354,47 +359,161 @@ def merge_accounts(frames: dict[str, pd.DataFrame], rules: dict | None = None) -
     return out
 
 
+STATUTS_RAPPROCHEMENT = {
+    "non_rapprochee": "Non rapprochée",
+    "partielle": "Partiellement payée",
+    "soldee": "Soldée",
+    "a_valider": "À vérifier",
+    "litige": "Litige",
+}
+
+
 def match_invoices(transactions: pd.DataFrame, invoices: pd.DataFrame,
                    tolerance: float = 0.01) -> pd.DataFrame:
     """Rapproche les factures des encaissements, paiements partiels inclus.
 
-    Règles : un encaissement ne sert qu'à une seule facture ; plusieurs
-    encaissements peuvent solder une facture ; un encaissement supérieur
-    au solde restant n'est pas affecté automatiquement (rapprochement
-    incertain, validation manuelle). Colonnes ajoutées : montant_encaisse,
-    solde_restant, paiements (historique), statut_rapprochement
-    (soldee / partielle / non_rapprochee / a_valider).
+    Règles fondamentales :
+    - un encaissement n'est jamais comptabilisé deux fois (affecté à une
+      seule facture, ou réservé comme candidat à vérifier) ;
+    - plusieurs encaissements peuvent solder une facture, plusieurs
+      factures d'un même client sont traitées par échéance croissante,
+      les montants exacts d'abord ;
+    - un encaissement supérieur au solde restant, ou pouvant solder
+      plusieurs factures identiques du même client, n'est pas affecté
+      automatiquement : statut « À vérifier », candidat listé dans
+      paiements_a_rapprocher, validation manuelle requise. Un
+      rapprochement approximatif n'est pas une validation comptable ;
+    - le montant déjà déclaré réglé dans le fichier factures réduit le
+      restant dû sans consommer d'encaissement bancaire ;
+    - une facture en litige (statut fourni) n'est jamais rapprochée
+      automatiquement.
+
+    Colonnes ajoutées : montant_initial, montant_declare_regle,
+    montant_encaisse (banque), montant_regle (déclaré + banque),
+    solde_restant, paiements (historique affecté),
+    paiements_a_rapprocher (candidats à vérifier),
+    statut_rapprochement (code) et statut_libelle (français).
     """
     generic = {"client", "sarl", "sas", "sasu", "eurl", "sa", "sci", "entreprise", "societe", "groupe"}
-    credits = transactions[transactions["amount"] > 0].copy()
+
+    def tokens(value) -> set:
+        return {t for t in normalize(value).split() if len(t) > 2} - generic
+
+    credits = transactions[transactions["amount"] > 0].copy() if len(transactions) else transactions.copy()
     credits["used"] = False
-    results = []
-    for _, inv in invoices.iterrows():
-        client_tokens = {t for t in normalize(inv["client"]).split() if len(t) > 2} - generic
+    credit_tokens = {idx: tokens(tx["counterparty"]) for idx, tx in credits.iterrows()}
+    credit_ref = {idx: normalize(tx["counterparty"]).replace(" ", "") for idx, tx in credits.iterrows()}
+
+    inv_rows = list(invoices.iterrows())
+    # Allocation par échéance croissante, résultat rendu dans l'ordre d'origine.
+    order = sorted(range(len(inv_rows)),
+                   key=lambda i: (pd.Timestamp(inv_rows[i][1]["due_date"])
+                                  if pd.notna(inv_rows[i][1].get("due_date")) else pd.Timestamp.max, i))
+    state = {}
+    for pos in order:
+        _, inv = inv_rows[pos]
+        declared = round(float(inv.get("montant_declare_regle") or 0.0), 2)
+        initial = round(float(inv.get("montant_initial") or (float(inv["amount"]) + declared)), 2)
         remaining = round(float(inv["amount"]), 2)
-        payments, uncertain = [], False
-        for idx, tx in credits[~credits["used"]].iterrows():
-            if remaining <= tolerance:
-                break
-            tx_tokens = {t for t in normalize(tx["counterparty"]).split() if len(t) > 2} - generic
-            if not (client_tokens & tx_tokens):
+        status_raw = normalize(inv.get("status", ""))
+        state[pos] = {
+            "inv": inv, "declared": declared, "initial": initial,
+            "remaining": remaining, "payments": [], "candidates": [],
+            "tokens": tokens(inv["client"]),
+            "ref": normalize(inv.get("invoice", "")).replace(" ", ""),
+            "litige": any(w in status_raw for w in ("litige", "conteste", "contentieux")),
+        }
+
+    def matches(st, idx) -> bool:
+        if st["tokens"] & credit_tokens[idx]:
+            return True
+        return bool(st["ref"]) and len(st["ref"]) > 3 and st["ref"] in credit_ref[idx]
+
+    def allocate(st, idx):
+        tx = credits.loc[idx]
+        amount = round(float(tx["amount"]), 2)
+        credits.loc[idx, "used"] = True
+        st["payments"].append({"date": tx["date"], "montant": amount,
+                               "contrepartie": tx["counterparty"]})
+        st["remaining"] = round(st["remaining"] - amount, 2)
+
+    active = [state[pos] for pos in order if not state[pos]["litige"]]
+
+    # Passe 1 : montants exacts. Si le même encaissement peut solder
+    # plusieurs factures du même client, il est réservé « à vérifier »
+    # pour chacune, comptabilisé pour aucune.
+    for st in active:
+        if st["remaining"] <= tolerance:
+            continue
+        for idx in credits.index[~credits["used"]]:
+            amount = round(float(credits.loc[idx, "amount"]), 2)
+            if abs(amount - st["remaining"]) > tolerance or not matches(st, idx):
                 continue
-            amount = round(float(tx["amount"]), 2)
-            if amount <= remaining + tolerance:
-                credits.loc[idx, "used"] = True
-                payments.append({"date": tx["date"], "montant": amount,
-                                 "contrepartie": tx["counterparty"]})
-                remaining = round(remaining - amount, 2)
+            rivals = [o for o in active if o is not st and o["remaining"] > tolerance
+                      and abs(amount - o["remaining"]) <= tolerance and matches(o, idx)]
+            if rivals:
+                credits.loc[idx, "used"] = True  # réservé, jamais compté deux fois
+                cand = {"date": credits.loc[idx, "date"], "montant": amount,
+                        "contrepartie": credits.loc[idx, "counterparty"],
+                        "motif": "Peut solder plusieurs factures du même client"}
+                st["candidates"].append(cand)
+                for rival in rivals:
+                    rival["candidates"].append(cand)
             else:
-                uncertain = True
-        paid = round(float(inv["amount"]) - max(remaining, 0.0), 2)
-        settled = remaining <= tolerance
-        status = ("soldee" if settled else "partielle" if payments
-                  else "a_valider" if uncertain else "non_rapprochee")
+                allocate(st, idx)
+            break
+
+    # Passe 2 : paiements partiels, puis candidats supérieurs au restant.
+    for st in active:
+        if st["remaining"] <= tolerance:
+            continue
+        for idx in list(credits.index[~credits["used"]]):
+            if st["remaining"] <= tolerance:
+                break
+            if not matches(st, idx):
+                continue
+            amount = round(float(credits.loc[idx, "amount"]), 2)
+            if amount <= st["remaining"] + tolerance:
+                allocate(st, idx)
+            else:
+                st["candidates"].append(
+                    {"date": credits.loc[idx, "date"], "montant": amount,
+                     "contrepartie": credits.loc[idx, "counterparty"],
+                     "motif": "Encaissement supérieur au solde restant"})
+
+    # Un candidat finalement affecté à une autre facture n'est plus à vérifier ici.
+    allocated = {(str(p["date"]), p["montant"], p["contrepartie"])
+                 for st in state.values() for p in st["payments"]}
+    for st in state.values():
+        st["candidates"] = [c for c in st["candidates"]
+                            if (str(c["date"]), c["montant"], c["contrepartie"]) not in allocated]
+
+    results = []
+    for pos, (_, inv) in enumerate(inv_rows):
+        st = state[pos]
+        bank_paid = round(sum(p["montant"] for p in st["payments"]), 2)
+        settled = not st["litige"] and st["remaining"] <= tolerance
+        if st["litige"]:
+            status = "litige"
+        elif settled:
+            status = "soldee"
+        elif st["candidates"]:
+            status = "a_valider"
+        elif st["payments"] or st["declared"] > 0:
+            status = "partielle"
+        else:
+            status = "non_rapprochee"
         results.append({**inv.to_dict(), "rapprochee": settled,
-                        "date_encaissement": payments[-1]["date"] if settled and payments else pd.NaT,
-                        "montant_encaisse": paid, "solde_restant": max(remaining, 0.0),
-                        "paiements": payments, "statut_rapprochement": status})
+                        "date_encaissement": st["payments"][-1]["date"] if settled and st["payments"] else pd.NaT,
+                        "montant_initial": st["initial"],
+                        "montant_declare_regle": st["declared"],
+                        "montant_encaisse": bank_paid,
+                        "montant_regle": round(st["declared"] + bank_paid, 2),
+                        "solde_restant": max(st["remaining"], 0.0),
+                        "paiements": st["payments"],
+                        "paiements_a_rapprocher": [] if settled else st["candidates"],
+                        "statut_rapprochement": status,
+                        "statut_libelle": STATUTS_RAPPROCHEMENT[status]})
     return pd.DataFrame(results)
 
 def reminder_level(days_late: int) -> str:
