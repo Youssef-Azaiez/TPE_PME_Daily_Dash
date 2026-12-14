@@ -103,3 +103,18 @@ l'authentification et les limites connues : pas de double
 authentification, pas de base de données persistante, hébergement de
 démonstration inadapté à de vraies données RH, pas de synchronisation
 bancaire automatique ni de comptabilité intégrée.
+
+## Lancement local et garde-fou production
+
+Sous Windows, `run_local.ps1` crée l'environnement virtuel, installe les
+dépendances et lance Streamlit en mode développement. Les comptes de
+démonstration ne sont actifs qu'en mode développement explicite ; en
+production, définir `APP_ENV=production` et les comptes dans les secrets
+Streamlit, jamais dans le code. Voir `SECURITY.md` et la checklist
+d'ouverture publique avant tout usage avec des données réelles.
+
+## Modules opérationnels
+
+Répertoires clients et fournisseurs importables en CSV/XLSX avec contrôle
+des emails et doublons, et contrôle des coûts par chantier : budget,
+engagé, facturé, payé, reste à payer et écart budgétaire.
