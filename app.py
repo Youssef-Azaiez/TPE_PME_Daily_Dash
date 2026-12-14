@@ -33,6 +33,16 @@ DATA_DIR = APP_DIR / "data"
 
 st.set_page_config(page_title="Dashboard Trésorerie PME", layout="wide", initial_sidebar_state="expanded")
 st.title("💰 Dashboard de trésorerie PME")
+st.markdown("""<style>
+[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; font-size: 1.55rem; }
+[data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>""", unsafe_allow_html=True)
+
+
+def fmt_eur(value) -> str:
+    """Montant au format français : espace insécable, virgule, € après."""
+    return f"{value:,.0f} €".replace(",", "\u202f")
 st.caption("Mode personnel de test : privilégiez les données fictives. Les fichiers sont transmis au serveur qui exécute l'application pour être traités en mémoire ; ne considérez pas cet hébergement de démonstration comme adapté aux données bancaires ou RH sensibles.")
 
 LABELS = {
@@ -321,19 +331,20 @@ if invoices is not None and len(invoices):
     _matched = match_invoices(df, invoices)
     unpaid_invoices = _matched[~_matched["rapprochee"]].drop(columns=["rapprochee", "date_encaissement"])
 
+st.caption(f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')} · données fictives de démonstration" if st.session_state.get("demo") else f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')}")
 k = kpis(filtered)
 delta = period_delta(df, start, end)
 health = health_indicators(df, unpaid_invoices, opening_balance=opening_balance)
 c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Total encaissé", f"{k['received']:,.0f} €",
+c1.metric("Total encaissé", fmt_eur(k['received']), border=True, help="Encaissements sur la période sélectionnée.",
           delta=f"{delta['encaissements_pct']:+.1f} % vs période précédente" if delta['encaissements_pct'] is not None else None)
-c2.metric("Total décaissé", f"{abs(k['spent']):,.0f} €",
+c2.metric("Total décaissé", fmt_eur(abs(k['spent'])), border=True, help="Décaissements sur la période sélectionnée.",
           delta=f"{delta['decaissements_pct']:+.1f} % vs période précédente" if delta['decaissements_pct'] is not None else None,
           delta_color="inverse")
-c3.metric("Solde net de la période", f"{k['net']:,.0f} €")
-c4.metric("Autonomie de trésorerie", f"{health['runway_mois']} mois" if health['runway_mois'] else "—",
+c3.metric("Solde net de la période", fmt_eur(k['net']), border=True, help="Encaissé moins décaissé sur la période.")
+c4.metric("Autonomie de trésorerie", f"{health['runway_mois']} mois" if health['runway_mois'] else "—", border=True,
           help="Solde rapporté aux décaissements mensuels moyens des 3 derniers mois.")
-c5.metric("Retard moyen de paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—",
+c5.metric("Retard moyen de paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—", border=True,
           help="Ancienneté moyenne des factures clients en retard.")
 
 tab_labels = ["🧭 Dirigeant", "📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties"]
@@ -370,9 +381,9 @@ with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
     ex = executive_summary(df, unpaid_invoices, employees, opening_balance=opening_balance)
     d1, d2, d3 = st.columns(3)
-    d1.metric("💶 Combien il reste", f"{ex['solde']:,.0f} €".replace(",", " "))
-    d2.metric("⏳ Combien de temps ça tient", f"{ex['runway_mois']} mois" if ex['runway_mois'] else "—")
-    d3.metric("🔮 Solde projeté à 13 semaines", f"{ex['solde_13_semaines']:,.0f} €".replace(",", " "))
+    d1.metric("💶 Combien il reste", fmt_eur(ex['solde']), border=True, help="Solde d'ouverture plus mouvements importés.")
+    d2.metric("⏳ Combien de temps ça tient", f"{ex['runway_mois']} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
+    d3.metric("🔮 Solde projeté à 13 semaines", fmt_eur(ex['solde_13_semaines']), border=True, help="Prévision glissante, paie programmée incluse si salariés chargés.")
     if ex["prochaine_paie"]:
         st.write(f"**Prochaine paie** : {ex['prochaine_paie']['montant']:,.0f} € le "
                  f"{ex['prochaine_paie']['date'].strftime('%d/%m/%Y')}".replace(",", " "))
@@ -389,13 +400,20 @@ with tab_dir:
         x=alt.X("debut:T", title="Semaine"),
         y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)),
         tooltip=["semaine:Q", alt.Tooltip("solde_projete:Q", format=",.0f")])
+    lowest = weekly_dir.loc[weekly_dir["solde_projete"].idxmin()]
     st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines"),
                     width="stretch")
+    st.caption(f"Point bas projeté : {fmt_eur(lowest['solde_projete'])} en semaine {int(lowest['semaine'])} "
+               f"({pd.Timestamp(lowest['debut']).strftime('%d/%m/%Y')}). Prévisionnel, pas un solde bancaire.")
     if ex["alertes"]:
-        for alert in ex["alertes"]:
+        for alert in ex["alertes"][:3]:
             st.warning(f"⚠️ {alert}")
+        if len(ex["alertes"]) > 3:
+            with st.expander(f"Voir les {len(ex['alertes']) - 3} autres alertes"):
+                for alert in ex["alertes"][3:]:
+                    st.warning(f"⚠️ {alert}")
     else:
-        st.success("Aucune alerte : trésorerie saine sur l'horizon de prévision.")
+        st.success("✅ Aucune alerte : trésorerie saine sur l'horizon de prévision.")
 
 with tab_flux:
     end_exclusive = pd.Timestamp(date_range[1]) + pd.Timedelta(days=1)

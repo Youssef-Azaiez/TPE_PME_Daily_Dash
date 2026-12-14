@@ -1,6 +1,13 @@
 [theme]
-primaryColor = "#2563EB"
+primaryColor = "#1D4ED8"
 backgroundColor = "#FFFFFF"
 secondaryBackgroundColor = "#F1F5F9"
 textColor = "#0F172A"
 font = "sans serif"
+chartCategoricalColors = ["#1D4ED8", "#0F766E", "#B45309", "#7C3AED", "#BE123C", "#0369A1", "#4D7C0F", "#A16207"]
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
