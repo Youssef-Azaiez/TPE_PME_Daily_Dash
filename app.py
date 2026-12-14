@@ -21,6 +21,7 @@ from core_operations import normalize_directory, directory_summary, chantier_cos
 from btp import (achats_analysis, documents_analysis, normalize_btp,
                  sous_traitants_analysis, supplier_due)
 from backup import build_backup, frame_to_records, read_backup, restore_datasets
+from dashboard import apply_cross_filters, executive_dashboard, notifications
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
@@ -508,6 +509,21 @@ with st.sidebar:
     min_date, max_date = df["date"].min().date(), df["date"].max().date()
     date_range = st.date_input("Période", [min_date, max_date], min_value=min_date, max_value=max_date)
     categories = st.multiselect("Catégories", sorted(df["category"].unique()), default=sorted(df["category"].unique()))
+    # Filtres transversaux : appliqués aux vues qui connaissent chaque dimension.
+    def _options(*frames_cols):
+        values = set()
+        for frame, col in frames_cols:
+            if frame is not None and col in getattr(frame, "columns", []):
+                values.update(str(v) for v in frame[col].dropna().unique() if str(v).strip())
+        return sorted(values)
+    _f_chantier = st.multiselect("Chantier", _options((chantiers, "chantier"), (btp_data["achats"], "chantier")))
+    _f_client = st.multiselect("Client", _options((invoices, "client"), (chantiers, "client")))
+    _f_fournisseur = st.multiselect("Fournisseur", _options((btp_data["achats"], "fournisseur"),
+                                                            (btp_data["sous_traitants"], "raison_sociale")))
+    _f_statut = st.multiselect("Statut", _options((invoices, "status"), (chantiers, "statut"),
+                                                  (btp_data["achats"], "statut")))
+cross_filters = {"chantier": _f_chantier, "client": _f_client,
+                 "fournisseur": _f_fournisseur, "statut": _f_statut}
 
 start, end = pd.to_datetime(date_range[0]), pd.to_datetime(date_range[1])
 filtered = df[(df["date"] >= start) & (df["date"] <= end) & (df["category"].isin(categories))]
@@ -533,6 +549,10 @@ if invoices is not None and len(invoices):
         unpaid_invoices["amount"] = unpaid_invoices["solde_restant"]
     unpaid_invoices = unpaid_invoices.drop(columns=["rapprochee", "date_encaissement"], errors="ignore")
 
+invoices_f = apply_cross_filters(unpaid_invoices, cross_filters)
+chantiers_f = apply_cross_filters(chantiers, cross_filters)
+achats_f = apply_cross_filters(btp_data["achats"], cross_filters)
+costs_f = apply_cross_filters(chantier_costs, cross_filters)
 st.caption(f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')} · données fictives de démonstration" if st.session_state.get("demo") else f"Période du {start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')}")
 _fresh = data_freshness(df)
 if _fresh["obsolete"] and not st.session_state.get("demo"):
@@ -613,15 +633,42 @@ with tab_dir:
                     width="stretch")
     st.caption(f"Point bas projeté : {fmt_eur(lowest['solde_projete'])} en semaine {int(lowest['semaine'])} "
                f"({pd.Timestamp(lowest['debut']).strftime('%d/%m/%Y')}). Prévisionnel, pas un solde bancaire.")
-    if ex["alertes"]:
-        for alert in ex["alertes"][:3]:
-            st.warning(f"⚠️ {alert}")
-        if len(ex["alertes"]) > 3:
-            with st.expander(f"Voir les {len(ex['alertes']) - 3} autres alertes"):
-                for alert in ex["alertes"][3:]:
-                    st.warning(f"⚠️ {alert}")
+    # --- Synthèse modules réels ; « non renseigné » quand la donnée manque ---
+    dash = executive_dashboard(df, invoices_f, employees, achats_f, chantiers_f,
+                               costs_f, opening_balance=opening_balance)
+    e1, e2, e3 = st.columns(3)
+    imp = dash["factures_clients_impayees"]
+    e1.metric("⏰ Factures clients impayées",
+              fmt_eur(imp["montant"]) if imp else "Non renseigné", border=True,
+              help=f"{imp['nombre']} facture(s) en retard." if imp else "Importez les factures clients.")
+    fou = dash["factures_fournisseurs_a_payer"]
+    e2.metric("🛒 Fournisseurs à payer",
+              fmt_eur(fou["total"]) if fou else "Non renseigné", border=True,
+              help=f"Dont {fmt_eur(fou['en_retard'])} en retard." if fou else "Importez le module Achats.")
+    sal = dash["masse_salariale_estimee"]
+    e3.metric("👥 Masse salariale estimée / mois",
+              fmt_eur(sal["cout_employeur_mensuel"]) if sal else "Non renseigné", border=True,
+              help="Coût employeur estimé, pas un calcul de paie officiel." if sal else "Importez les fiches salariés.")
+    if dash["chantiers_a_risque"]:
+        st.subheader("🏗️ Chantiers à risque")
+        for risque in dash["chantiers_a_risque"][:5]:
+            st.warning(f"⚠️ {risque['chantier']} : {' ; '.join(risque['motifs'])} → onglet 🏗️ Chantiers")
+    # --- Centre de notifications centralisé, trié par priorité ---
+    st.subheader("🔔 Centre de notifications")
+    _notifs = notifications(df, invoices_f, employees, achats_f, chantiers_f, costs_f,
+                            btp_data["documents"], btp_data["echeances"],
+                            st.session_state.get("validations_locales", btp_data["validations"]),
+                            opening_balance=opening_balance)
+    if _notifs:
+        for notif in _notifs[:8]:
+            icon = "🔴" if notif["priorite"] == 1 else "🟠" if notif["priorite"] == 2 else "🟡"
+            st.warning(f"{icon} {notif['type']} — {notif['message']} → onglet {notif['onglet']}")
+        if len(_notifs) > 8:
+            with st.expander(f"Voir les {len(_notifs) - 8} autres notifications"):
+                for notif in _notifs[8:]:
+                    st.write(f"• {notif['type']} — {notif['message']} → onglet {notif['onglet']}")
     else:
-        st.success("✅ Aucune alerte : trésorerie saine sur l'horizon de prévision.")
+        st.success("✅ Aucune notification : rien à signaler sur les modules renseignés.")
 
 # --- Onglet Flux mensuels : encaissements, décaissements, solde cumulé ---
 with tab_flux:
