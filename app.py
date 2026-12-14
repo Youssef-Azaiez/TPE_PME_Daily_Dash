@@ -28,7 +28,8 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   overdue_summary, payroll_summary, period_delta, preprocess, preprocess_employees,
                   contract_alerts, data_freshness, office_expenses, preprocess_chantiers, purchase_summary, validate_employees,
                   weekly_forecast_with_payroll,
-                  preprocess_invoices, recurring_charges, top_counterparties)
+                  preprocess_invoices, recurring_charges, top_counterparties,
+                  consolidated_transactions, find_duplicates, find_internal_transfers)
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
@@ -389,7 +390,8 @@ if df is not None and can(role, "prevision"):
                                       ("clients", clients), ("fournisseurs", suppliers),
                                       ("couts_chantiers", chantier_costs))}
         st.download_button("⬇️ Sauvegarde locale complète (JSON)",
-                           build_backup(_local, rules, st.session_state.get("username", "")),
+                           build_backup(_local, rules, st.session_state.get("username", ""),
+                                        decisions=st.session_state.get("detection_decisions", {})),
                            file_name="daily-dash-sauvegarde.json", mime="application/json",
                            width="stretch")
         _restore_file = st.file_uploader("Restaurer une sauvegarde locale", type=["json"],
@@ -405,6 +407,7 @@ if df is not None and can(role, "prevision"):
                         # Réinjection réelle : les modules liront ces DataFrames.
                         st.session_state["restored_datasets"] = restore_datasets(_payload)
                         st.session_state["restored_rules"] = _payload.get("rules") or {}
+                        st.session_state["detection_decisions"] = _payload.get("decisions") or {}
                         st.session_state.pop("demo", None)
                         audit("Restauration sauvegarde locale", str(_counts))
                         st.success("Sauvegarde restaurée : données réinjectées dans les modules.")
@@ -449,6 +452,7 @@ if df is None and can(role, "prevision"):
                     if st.button("Restaurer maintenant", width="stretch", key="do_cold_restore"):
                         st.session_state["restored_datasets"] = restore_datasets(_cold_payload)
                         st.session_state["restored_rules"] = _cold_payload.get("rules") or {}
+                        st.session_state["detection_decisions"] = _cold_payload.get("decisions") or {}
                         audit("Restauration sauvegarde locale", str(_cold_counts))
                         st.rerun()
             except ValueError as exc:
@@ -466,6 +470,15 @@ with st.sidebar:
 
 start, end = pd.to_datetime(date_range[0]), pd.to_datetime(date_range[1])
 filtered = df[(df["date"] >= start) & (df["date"] <= end) & (df["category"].isin(categories))]
+# Transferts internes : exclus des indicateurs consolidés uniquement après
+# validation manuelle explicite (onglet Transactions), jamais d'office.
+_decisions = st.session_state.setdefault("detection_decisions", {})
+_transfers_all = find_internal_transfers(df)
+_confirmed = [t for t in _transfers_all.get("detection_id", []) if _decisions.get(t) == "confirme"]
+if _confirmed:
+    filtered = consolidated_transactions(filtered, _transfers_all, _decisions)
+    st.caption(f"🔀 {len(_confirmed)} transfert(s) interne(s) validé(s) manuellement, "
+               "exclu(s) des encaissements/décaissements consolidés (réversible dans l'onglet Transactions).")
 if filtered.empty:
     st.warning("Aucune transaction sur cette sélection.")
     st.stop()
@@ -887,6 +900,63 @@ if tab_ech is not None:
 # --- Onglet Transactions : détail filtrable et export ---
 with tab_data:
     show(filtered.sort_values("date", ascending=False))
+    st.divider()
+    st.subheader("🔍 Doublons et transferts internes à valider")
+    st.caption("Détection uniquement : aucune transaction n'est supprimée ni exclue "
+               "des indicateurs sans votre validation explicite. Décisions conservées "
+               "en session et dans la sauvegarde locale.")
+    _dups = find_duplicates(df)
+    st.markdown("#### Transactions potentiellement dupliquées")
+    if _dups.empty:
+        st.success("Aucun doublon potentiel détecté.")
+    else:
+        for _did, _group in _dups.groupby("detection_id"):
+            _r = _group.iloc[0]
+            _state = _decisions.get(_did, "à valider")
+            st.write(f"**{_r['type_detection']}** · confiance {_r['confiance']} · "
+                     f"{_r['counterparty']} · {fmt_eur(_r['amount'])} · "
+                     f"{len(_group)} occurrence(s) · décision : {_state}")
+            show(_group.drop(columns=["empreinte"], errors="ignore"))
+            _c1, _c2, _c3 = st.columns(3)
+            if _c1.button("Confirmer le doublon", key=f"dup_ok_{_did}"):
+                _decisions[_did] = "confirme"
+                audit("Doublon confirmé", str(_did))
+                st.rerun()
+            if _c2.button("Rejeter (pas un doublon)", key=f"dup_no_{_did}"):
+                _decisions[_did] = "rejete"
+                audit("Doublon rejeté", str(_did))
+                st.rerun()
+            if _c3.button("Réinitialiser", key=f"dup_reset_{_did}"):
+                _decisions.pop(_did, None)
+                st.rerun()
+        st.caption("Un doublon confirmé reste affiché et comptabilisé : sa correction "
+                   "se fait dans l'export bancaire source, jamais par suppression silencieuse ici.")
+    st.markdown("#### Transferts internes probables")
+    if _transfers_all.empty:
+        st.success("Aucun transfert interne probable détecté (nécessite plusieurs comptes).")
+    else:
+        for _, _tr in _transfers_all.iterrows():
+            _tid = _tr["detection_id"]
+            _state = _decisions.get(_tid, "à valider")
+            st.write(f"**{fmt_eur(_tr['montant'])}** · {_tr['compte_debit']} → {_tr['compte_credit']} · "
+                     f"débit {pd.to_datetime(_tr['date_debit']).strftime('%d/%m/%Y')} · "
+                     f"crédit {pd.to_datetime(_tr['date_credit']).strftime('%d/%m/%Y')} · "
+                     f"confiance {_tr['confiance']} · décision : {_state}")
+            _c1, _c2, _c3 = st.columns(3)
+            if _c1.button("Confirmer le transfert interne", key=f"trf_ok_{_tid}"):
+                _decisions[_tid] = "confirme"
+                audit("Transfert interne confirmé", str(_tid))
+                st.rerun()
+            if _c2.button("Rejeter (flux réel)", key=f"trf_no_{_tid}"):
+                _decisions[_tid] = "rejete"
+                audit("Transfert interne rejeté", str(_tid))
+                st.rerun()
+            if _c3.button("Réinitialiser", key=f"trf_reset_{_tid}"):
+                _decisions.pop(_tid, None)
+                st.rerun()
+        st.caption("Seuls les transferts confirmés sont exclus des encaissements/décaissements "
+                   "consolidés ; réinitialiser ou rejeter les réintègre immédiatement.")
+
     if can(role, "impayes"):
         buffer = io.BytesIO()
         filtered.to_excel(buffer, index=False)

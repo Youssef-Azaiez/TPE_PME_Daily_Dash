@@ -18,7 +18,7 @@ def _checksum(payload: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def build_backup(datasets: dict, rules: dict | None = None, created_by: str = "") -> bytes:
+def build_backup(datasets: dict, rules: dict | None = None, created_by: str = "", decisions: dict | None = None) -> bytes:
     """Construit le fichier de sauvegarde (octets JSON téléchargeables)."""
     payload = {
         "version": BACKUP_VERSION,
@@ -26,6 +26,7 @@ def build_backup(datasets: dict, rules: dict | None = None, created_by: str = ""
         "created_by": created_by,
         "datasets": {name: datasets.get(name) or [] for name in DATASETS},
         "rules": rules or {},
+        "decisions": decisions or {},
     }
     payload["checksum"] = _checksum({k: v for k, v in payload.items() if k != "checksum"})
     return json.dumps(payload, ensure_ascii=False, indent=1, default=str).encode("utf-8")

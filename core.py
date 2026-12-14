@@ -1050,6 +1050,12 @@ def data_freshness(df: pd.DataFrame, today=None, stale_after_days: int = 14) -> 
     return {"derniere_operation": last, "jours": days, "obsolete": days > stale_after_days}
 
 
+def _stable_id(text: str) -> str:
+    """Identifiant stable et court d'une détection (décisions conservées)."""
+    import hashlib
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:12]
+
+
 def find_duplicates(df: pd.DataFrame) -> pd.DataFrame:
     """Transactions potentiellement dupliquées (même date, montant, contrepartie).
 
@@ -1063,7 +1069,30 @@ def find_duplicates(df: pd.DataFrame) -> pd.DataFrame:
                         + "|" + (out["account"].astype(str) if "account" in out.columns else ""))
     counts = out.groupby("empreinte")["amount"].transform("count")
     out["occurrences"] = counts
-    return out[counts > 1].sort_values(["empreinte", "date"]).reset_index(drop=True)
+    exact = out[counts > 1].copy()
+    exact["confiance"] = "Élevée"
+    exact["type_detection"] = "Doublon exact"
+    # Quasi-doublons : même montant et contrepartie, dates à 2 jours près,
+    # mais empreinte différente (date ou compte différent).
+    quasi_rows = []
+    seen = set(exact.index)
+    ordered = out.sort_values("date")
+    for idx, row in ordered.iterrows():
+        if idx in seen:
+            continue
+        near = ordered[(ordered.index != idx)
+                       & (ordered["amount"].round(2) == round(row["amount"], 2))
+                       & (ordered["counterparty"].map(normalize) == normalize(row["counterparty"]))
+                       & ((ordered["date"] - row["date"]).abs().dt.days.between(1, 2))]
+        if len(near):
+            quasi_rows.append(idx)
+    quasi = out.loc[quasi_rows].copy() if quasi_rows else out.iloc[0:0].copy()
+    if len(quasi):
+        quasi["confiance"] = "Moyenne"
+        quasi["type_detection"] = "Quasi-doublon (dates proches)"
+    result = pd.concat([exact, quasi]).sort_values(["empreinte", "date"]).reset_index(drop=True)
+    result["detection_id"] = ["dup-" + _stable_id(e) for e in result["empreinte"]]
+    return result
 
 
 def find_internal_transfers(df: pd.DataFrame, window_days: int = 3) -> pd.DataFrame:
@@ -1072,7 +1101,7 @@ def find_internal_transfers(df: pd.DataFrame, window_days: int = 3) -> pd.DataFr
     Signalées comme transferts internes probables à valider ; elles ne sont
     ni supprimées ni exclues automatiquement des totaux consolidés.
     """
-    cols = ["date_debit", "compte_debit", "date_credit", "compte_credit", "montant", "contrepartie"]
+    cols = ["detection_id", "date_debit", "compte_debit", "date_credit", "compte_credit", "montant", "contrepartie", "confiance", "debit_index", "credit_index"]
     if df is None or not len(df) or "account" not in df.columns:
         return pd.DataFrame(columns=cols)
     debits = df[df["amount"] < 0]
@@ -1087,8 +1116,33 @@ def find_internal_transfers(df: pd.DataFrame, window_days: int = 3) -> pd.DataFr
             if abs((credit["date"] - debit["date"]).days) > window_days:
                 continue
             used.add(idx)
-            rows.append({"date_debit": debit["date"], "compte_debit": debit["account"],
+            same_day = (credit["date"] - debit["date"]).days == 0
+            rows.append({"detection_id": "trf-" + _stable_id(
+                             f"{debit['date']}|{debit['account']}|{credit['account']}|{abs(debit['amount']):.2f}"),
+                         "date_debit": debit["date"], "compte_debit": debit["account"],
                          "date_credit": credit["date"], "compte_credit": credit["account"],
-                         "montant": abs(debit["amount"]), "contrepartie": debit["counterparty"]})
+                         "montant": abs(debit["amount"]), "contrepartie": debit["counterparty"],
+                         "confiance": "Élevée" if same_day else "Moyenne",
+                         "debit_index": debit.name, "credit_index": idx})
             break
     return pd.DataFrame(rows, columns=cols)
+
+
+def consolidated_transactions(df: pd.DataFrame, transfers: pd.DataFrame,
+                              decisions: dict | None = None) -> pd.DataFrame:
+    """Transactions consolidées après validation manuelle des transferts.
+
+    Seuls les transferts explicitement confirmés par l'utilisateur sont
+    exclus (les deux jambes). Sans décision, ou si rejeté, rien n'est
+    exclu : la détection ne modifie jamais les indicateurs d'elle-même.
+    Réversible : changer la décision réintègre les lignes.
+    """
+    decisions = decisions or {}
+    if df is None or transfers is None or not len(transfers):
+        return df
+    excluded = set()
+    for _, tr in transfers.iterrows():
+        if decisions.get(tr.get("detection_id")) == "confirme":
+            excluded.update([tr.get("debit_index"), tr.get("credit_index")])
+    excluded.discard(None)
+    return df.drop(index=[i for i in excluded if i in df.index])
