@@ -42,7 +42,7 @@ from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rul
                   weekly_forecast_with_payroll,
                   preprocess_invoices, recurring_charges, top_counterparties,
                   consolidated_transactions, find_duplicates, find_internal_transfers,
-                  forecast_breakdown, forecast_scenarios)
+                  forecast_breakdown, forecast_quality_report, forecast_scenarios)
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
@@ -857,8 +857,23 @@ if tab_prev is not None:
                "(max entre moyenne et factures à échoir, factures déjà encaissées exclues) ; "
                "paie programmée le 28 si salariés chargés, exclue de la moyenne historique.")
     _scenarios = forecast_scenarios(df, unpaid_invoices, employees, opening_balance=opening_balance, supplier_payments=supplier_schedule(btp_data["achats"]), transfers=_transfers_all, transfer_decisions=_decisions)
-    if _scenarios["avertissement"] and not st.session_state.get("demo"):
+    if _scenarios["avertissement"]:
         st.warning("⚠️ " + _scenarios["avertissement"])
+    _qualite = forecast_quality_report(
+        df, unpaid_invoices, supplier_schedule(btp_data["achats"]))
+    _q1, _q2, _q3, _q4 = st.columns(4)
+    _q1.metric("Flux datés", _qualite["transactions"]["dates"])
+    _q2.metric("Non datés (€)", _qualite["transactions"]["montant_non_date"])
+    _q3.metric("Dates invalides", _qualite["transactions"]["dates_invalides"])
+    _q4.metric("À confirmer", _qualite["transactions"]["a_confirmer"])
+    st.caption("Échéances individuelles datées et flux récurrents sont distingués ; "
+               "les montants sans date n'entrent dans aucun jour précis. "
+               f"Encaissements non datés : {_qualite['encaissements_non_dates']:,.0f} € ; "
+               f"décaissements non datés : {_qualite['decaissements_non_dates']:,.0f} €."
+               .replace(",", " "))
+    if _qualite["anomalies"]:
+        with st.expander("Anomalies de prévision consultables"):
+            show(pd.DataFrame(_qualite["anomalies"]))
     st.subheader("Scénarios à 13 semaines (estimations)")
     _sc_rows = []
     for _name, _label in (("prudent", "Prudent"), ("realiste", "Réaliste"), ("optimiste", "Optimiste")):
