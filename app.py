@@ -26,6 +26,9 @@ from backup import (build_backup, frame_to_records, is_encrypted_backup,
                     read_backup, restore_datasets)
 from dashboard import executive_dashboard, filter_notice, notifications
 from formatting import fmt_eur, format_frame, widget_key
+# Module facturation électronique (données fictives, aucune transmission).
+from facturation_electronique import (DEMO_FACTURES_ELECTRONIQUES, ECHEANCE_PME,
+                                      STATUTS, jours_avant_echeance, resume_par_statut)
 from security import (MAX_BACKUP_BYTES, purge_session, safe_error_message,
                       safe_export_frame, validate_table_shape, validate_upload,
                       validate_xlsx_archive)
@@ -648,6 +651,7 @@ if can(role, "prevision"):
     tab_labels.append("🔮 Prévision et alertes")
 if can(role, "impayes"):
     tab_labels.append("⏰ Impayés")
+    tab_labels.append("🧾 Facturation électronique")
 if can(role, "salaries"):
     tab_labels.append("👥 Salariés")
 if can(role, "prevision"):
@@ -668,6 +672,7 @@ tab_top = tabs["🏆 Contreparties"]
 tab_data = tabs["📋 Transactions"]
 tab_prev = tabs.get("🔮 Prévision et alertes")
 tab_imp = tabs.get("⏰ Impayés")
+tab_fe = tabs.get("🧾 Facturation électronique")
 tab_sal = tabs.get("👥 Salariés")
 tab_hist = tabs.get("🕘 Historique")
 tab_ech = tabs.get("📅 Échéances")
@@ -1330,6 +1335,30 @@ if tab_ech is not None:
             st.info("Validations non renseignées : importez le fichier Validations (module BTP).")
 
 # --- Onglet Transactions : détail filtrable et export ---
+# --- Onglet Facturation électronique : suivi fictif, aucune transmission ---
+if tab_fe is not None:
+  with tab_fe:
+    st.subheader("Facturation électronique — préparation échéance PME")
+    # Avertissement honnête : démonstration, pas une conformité réglementaire.
+    st.info(f"Données fictives de démonstration. Aucune facture réelle n'est transmise "
+            f"et ce suivi ne vaut pas conformité réglementaire. "
+            f"Échéance d'émission PME : {ECHEANCE_PME.strftime('%d/%m/%Y')} "
+            f"({jours_avant_echeance()} jours).")
+    # Cartes par statut : nombre et montant TTC fictifs.
+    _resume_fe = resume_par_statut()
+    _cols_fe = st.columns(len(STATUTS))
+    for _col_fe, _statut_fe in zip(_cols_fe, STATUTS):
+        _col_fe.metric(_statut_fe.capitalize(),
+                       fmt_eur(_resume_fe[_statut_fe]["montant_ttc"]),
+                       border=True,
+                       help=f"{_resume_fe[_statut_fe]['nombre']} facture(s) fictive(s)")
+    # Tableau détaillé avec plateforme agréée de démonstration.
+    show(pd.DataFrame(DEMO_FACTURES_ELECTRONIQUES).rename(columns={
+        "numero": "Numéro", "client": "Client", "montant_ttc": "Montant TTC (€)",
+        "date_emission": "Date d'émission", "statut": "Statut",
+        "plateforme_agreee": "Plateforme agréée"}))
+
+
 with tab_data:
     show(filtered.sort_values("date", ascending=False))
     st.divider()
