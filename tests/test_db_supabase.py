@@ -52,3 +52,24 @@ def test_save_state_without_config_no_network():
     with patch.object(db.urllib.request, "urlopen") as mock:
         assert db.save_state(None, "k1", {}) is False
         mock.assert_not_called()
+
+
+def test_frame_to_records_non_finite():
+    # inf/-inf/nan DataFrame -> None, finis préservés.
+    from backup import frame_to_records
+    class F:
+        def to_dict(self, _):
+            return [{"a": float("inf"), "b": float("-inf"), "c": float("nan"), "d": 2.5}]
+    assert frame_to_records(F()) == [{"a": None, "b": None, "c": None, "d": 2.5}]
+
+
+def test_sanitize_keys_and_null_char():
+    # Clés surrogate et \x00 nettoyés (jsonb les rejette).
+    captured = {}
+    def fake_urlopen(req, timeout=5):
+        captured["body"] = req.data.decode("utf-8")
+        return _Resp()
+    with patch.object(db.urllib.request, "urlopen", fake_urlopen):
+        assert db.save_state(("https://x.supabase.co", "k"), "k1",
+                             {"cle\ud800": "a\x00b"}) is True
+    assert json.loads(captured["body"])["data"] == {"cle": "ab"}
