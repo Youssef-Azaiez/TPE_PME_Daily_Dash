@@ -1,7 +1,6 @@
 # Tests synthétiques sauvegarde Supabase (aucun réseau réel).
 import io
 import json
-import math
 import urllib.error
 from unittest.mock import patch
 
