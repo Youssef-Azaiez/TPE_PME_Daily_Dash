@@ -33,6 +33,10 @@ from security import (MAX_BACKUP_BYTES, purge_session, safe_error_message,
                       safe_export_frame, validate_table_shape, validate_upload,
                       validate_xlsx_archive)
 from db import fetch_audit, insert_audit, load_state, save_state, supabase_config
+# Module flux récurrents explicites, stockage local sans base obligatoire.
+from flux_recurrents import (charger_flux, confirmer_flux, creer_flux,
+                             flux_pour_prevision, modifier_flux, resume_flux,
+                             sauvegarder_flux)
 from core import (anomalies, by_category, forecast_with_schedule, kpis, load_rules,
                   CHANTIER_DOCS, SALARIE_DOCS, SOUS_TRAITANT_DOCS, admin_deadlines, all_reminders,
                   caution_alerts, validation_queue,
@@ -678,6 +682,12 @@ tab_hist = tabs.get("🕘 Historique")
 tab_ech = tabs.get("📅 Échéances")
 tab_ops = tabs.get("🏢 Clients & fournisseurs")
 
+# --- Flux récurrents : fichier local, aucune base de données obligatoire ---
+_FLUX_PATH = DATA_DIR / "flux_recurrents_locaux.json"
+if "flux_recurrents" not in st.session_state:
+    st.session_state["flux_recurrents"] = charger_flux(_FLUX_PATH)
+_flux_confirmes = flux_pour_prevision(st.session_state["flux_recurrents"])
+
 # --- Onglet Dirigeant : synthèse, point bas, alertes ---
 with tab_dir:
     st.subheader("L'essentiel en 10 secondes")
@@ -861,11 +871,12 @@ if tab_prev is not None:
                "Hypothèses : moyennes des 3 derniers mois ; créances attendues comptées une seule fois "
                "(max entre moyenne et factures à échoir, factures déjà encaissées exclues) ; "
                "paie programmée le 28 si salariés chargés, exclue de la moyenne historique.")
-    _scenarios = forecast_scenarios(df, unpaid_invoices, employees, opening_balance=opening_balance, supplier_payments=supplier_schedule(btp_data["achats"]), transfers=_transfers_all, transfer_decisions=_decisions)
+    _scenarios = forecast_scenarios(df, unpaid_invoices, employees, opening_balance=opening_balance, supplier_payments=supplier_schedule(btp_data["achats"]), transfers=_transfers_all, transfer_decisions=_decisions, recurring_flows=_flux_confirmes)
     if _scenarios["avertissement"]:
         st.warning("⚠️ " + _scenarios["avertissement"])
     _qualite = forecast_quality_report(
-        df, unpaid_invoices, supplier_schedule(btp_data["achats"]))
+        df, unpaid_invoices, supplier_schedule(btp_data["achats"]),
+        recurring_flows=_flux_confirmes)
     _q1, _q2, _q3, _q4 = st.columns(4)
     _q1.metric("Flux datés", _qualite["transactions"]["dates"])
     _q2.metric("Non datés (€)", _qualite["transactions"]["montant_non_date"])
@@ -917,7 +928,8 @@ if tab_prev is not None:
                                           client_delay_days=delay, revenue_change_pct=change,
                                           opening_balance=opening_balance,
                                           supplier_payments=supplier_schedule(btp_data["achats"]),
-                                          transfers=_transfers_all, transfer_decisions=_decisions)
+                                          transfers=_transfers_all, transfer_decisions=_decisions,
+                                          recurring_flows=_flux_confirmes)
     st.caption("Encaissements et décaissements moyens : moyenne hebdomadaire des 12 dernières semaines, "
                "donc constante par construction. Les variations viennent des factures à échoir et de la paie programmée.")
     if employees is not None:
@@ -936,6 +948,79 @@ if tab_prev is not None:
     else:
         st.success("Aucune tension de trésorerie détectée sur les 13 prochaines semaines dans ce scénario.")
     show(weekly)
+    # --- Écran flux récurrents : stable confirmé contre à confirmer ---
+    st.subheader("Flux récurrents explicites")
+    st.caption("Seuls les flux actifs et stables alimentent la prévision 13 semaines. "
+               "Un flux à confirmer reste visible mais hors calcul. "
+               "Stockage local, aucune base de données obligatoire.")
+    _resume = resume_flux(st.session_state["flux_recurrents"])
+    _f1, _f2 = st.columns(2)
+    _f1.metric("✅ Stables confirmés", _resume["stable"], border=True,
+               help=f"Montant par occurrence : {fmt_eur(_resume['montant_stable'])}")
+    _f2.metric("🟠 À confirmer", _resume["a_confirmer"], border=True,
+               help=f"Montant hors prévision : {fmt_eur(_resume['montant_a_confirmer'])}")
+    if st.session_state["flux_recurrents"]:
+        show(pd.DataFrame([{
+            "Libellé": _fl["libelle"], "Montant (€)": _fl["montant"],
+            "Fréquence": _fl["frequence"], "Début": _fl["date_debut"],
+            "Fin": _fl["date_fin"] or "—", "Actif": "Oui" if _fl["actif"] else "Non",
+            "Statut": "✅ Stable" if _fl["statut"] == "stable" else "🟠 À confirmer",
+        } for _fl in st.session_state["flux_recurrents"]]))
+    else:
+        st.info("Aucun flux récurrent explicite. Créez le premier ci-dessous.")
+    # Formulaire de création, nouveau flux à confirmer par défaut.
+    with st.form("creation_flux_recurrent"):
+        st.write("**Créer un flux**")
+        _lib = st.text_input("Libellé", key="flux_libelle")
+        _mnt = st.number_input("Montant signé (€, négatif = sortie)", value=-100.0,
+                               step=10.0, key="flux_montant")
+        _frq = st.selectbox("Fréquence", ["mensuelle", "hebdomadaire",
+                                          "trimestrielle", "annuelle"],
+                            key="flux_frequence")
+        _deb = st.date_input("Date de début", key="flux_debut")
+        _act = st.checkbox("Actif", value=True, key="flux_actif")
+        if st.form_submit_button("Créer le flux à confirmer"):
+            try:
+                _liste, _nouveau = creer_flux(
+                    st.session_state["flux_recurrents"],
+                    {"libelle": _lib, "montant": _mnt, "frequence": _frq,
+                     "date_debut": _deb.isoformat(), "actif": _act})
+                st.session_state["flux_recurrents"] = _liste
+                sauvegarder_flux(_FLUX_PATH, _liste)
+                st.success(f"Flux « {_nouveau['libelle']} » créé, à confirmer.")
+                st.rerun()
+            except ValueError as _err:
+                st.error(f"Flux refusé : {_err}")
+    # Modification et confirmation d'un flux existant.
+    if st.session_state["flux_recurrents"]:
+        _choix = st.selectbox(
+            "Flux à modifier ou confirmer",
+            st.session_state["flux_recurrents"],
+            format_func=lambda _fl: f"{_fl['libelle']} ({fmt_eur(_fl['montant'])})",
+            key="flux_choix")
+        _nouveau_montant = st.number_input(
+            "Nouveau montant signé (€)", value=float(_choix["montant"]),
+            step=10.0, key="flux_nouveau_montant")
+        _m1, _m2 = st.columns(2)
+        if _m1.button("Modifier le montant", key="flux_modifier"):
+            try:
+                _liste, _ = modifier_flux(
+                    st.session_state["flux_recurrents"], _choix["id"],
+                    {"montant": _nouveau_montant})
+                st.session_state["flux_recurrents"] = _liste
+                sauvegarder_flux(_FLUX_PATH, _liste)
+                st.success("Flux modifié.")
+                st.rerun()
+            except ValueError as _err:
+                st.error(f"Modification refusée : {_err}")
+        if _choix["statut"] != "stable" and _m2.button(
+                "✅ Confirmer ce flux", key="flux_confirmer"):
+            _liste, _ = confirmer_flux(
+                st.session_state["flux_recurrents"], _choix["id"])
+            st.session_state["flux_recurrents"] = _liste
+            sauvegarder_flux(_FLUX_PATH, _liste)
+            st.success("Flux confirmé : il alimente la prévision 13 semaines.")
+            st.rerun()
     st.subheader("Charges récurrentes")
     st.caption("Charges présentes sur au moins 3 mois, avec l'écart du dernier mois par rapport à la moyenne.")
     rec = recurring_charges(filtered)
