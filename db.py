@@ -10,8 +10,10 @@ jamais dans le code ni le dépôt.
 import json
 import math
 import os
+import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 
 def supabase_config(secrets: dict | None = None) -> tuple[str, str] | None:
@@ -47,6 +49,45 @@ def _request(config, method, path, payload=None, prefer="return=minimal"):
     with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310 - URL https validée dans supabase_config
         body = resp.read().decode()
         return json.loads(body) if body else None
+
+
+def health_check(config) -> dict:
+    """Vérifie la connectivité PostgREST sans exposer URL, clé ou corps d'erreur."""
+    checked_at = datetime.now(timezone.utc).isoformat()
+    if not config:
+        return {
+            "status": "not_configured",
+            "configured": False,
+            "reachable": False,
+            "latency_ms": None,
+            "error_code": None,
+            "checked_at": checked_at,
+        }
+    started = time.perf_counter()
+    try:
+        _request(config, "GET", "audit_log?select=created_at&limit=1")
+        return {
+            "status": "ok",
+            "configured": True,
+            "reachable": True,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+            "error_code": None,
+            "checked_at": checked_at,
+        }
+    except urllib.error.HTTPError as exc:
+        error_code = f"HTTP_{exc.code}"
+    except (urllib.error.URLError, TimeoutError):
+        error_code = "NETWORK_ERROR"
+    except Exception as exc:  # ne pas exposer le message qui peut contenir des détails internes
+        error_code = type(exc).__name__[:60]
+    return {
+        "status": "unreachable",
+        "configured": True,
+        "reachable": False,
+        "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+        "error_code": error_code,
+        "checked_at": checked_at,
+    }
 
 
 def insert_audit(config, entry: dict) -> bool:
