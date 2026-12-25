@@ -18,10 +18,10 @@ jobs:
           pip install -r requirements.txt
           pip install -r requirements-dev.txt
       - name: Compilation Python
-        run: python -m compileall -q app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py demo_pilotage.py formatting.py security.py
+        run: python -m compileall -q app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py demo_pilotage.py formatting.py security.py admin_ops.py admin_console.py
       - name: Ruff
         run: ruff check .
       - name: Bandit
-        run: bandit -q -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py formatting.py security.py -ll
+        run: bandit -q -r app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py formatting.py security.py admin_ops.py admin_console.py -ll
       - name: Tests unitaires et d'intégration
         run: pytest tests/ -q
