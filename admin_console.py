@@ -78,21 +78,38 @@ db_config = supabase_config(secrets)
 def write_audit(action: str, detail: str = "") -> None:
     """Journalise l'action admin sans inclure de secret ni de donnée métier."""
     username = st.session_state.get("username", "")
-    role = st.session_state.get("role")
+    role = st.session_state.get("role", "")
+    if not username:
+        return
+    entries = log_action(
+        st.session_state.setdefault("audit", []),
+        username,
+        role,
+        action,
+        detail,
+    )
+    insert_audit(db_config, entries[-1])
+
+
+role = st.session_state.get("role")
 username = st.session_state.get("username")
 if AUTH_MODE == "oidc":
     if not _oidc_role or role != _oidc_role or username != _oidc_username:
         purge_session(st.session_state)
         role = None
-    elif session_expired(st.session_state.get("last_activity", 0), time.time(),
-                         st.session_state.get("login_at")):
+    elif session_expired(
+        st.session_state.get("last_activity", 0),
+        time.time(),
+        st.session_state.get("login_at"),
+    ):
         purge_session(st.session_state)
         role = None
 elif role and not validate_session(users, username, role):
     purge_session(st.session_state)
     role = None
 elif role and session_expired(
-    st.session_state.get("last_activity", 0), time.time(),
+    st.session_state.get("last_activity", 0),
+    time.time(),
     st.session_state.get("login_at"),
 ):
     purge_session(st.session_state)
