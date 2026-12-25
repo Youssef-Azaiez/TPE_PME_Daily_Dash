@@ -1,4 +1,4 @@
-from admin_ops import build_admin_snapshot, diagnostic_json
+from admin_ops import build_admin_snapshot, diagnostic_json, safe_filename_token
 
 
 def test_snapshot_contains_only_metadata_and_counts():
@@ -76,3 +76,8 @@ def test_invalid_dataset_counts_are_ignored():
         audit_entries=[],
     )
     assert snapshot["inventory"]["row_counts_by_dataset"] == {"valid": 4}
+
+
+def test_instance_identifier_is_safe_for_download_filename():
+    assert safe_filename_token("../../Client A/secret") == "Client-A-secret"
+    assert safe_filename_token("***") == "instance"
