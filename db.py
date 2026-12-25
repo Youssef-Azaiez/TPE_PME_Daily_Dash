@@ -8,7 +8,9 @@ urllib. La clé service_role ne doit vivre que dans les secrets Streamlit,
 jamais dans le code ni le dépôt.
 """
 import json
+import math
 import os
+import urllib.error
 import urllib.request
 
 
@@ -19,9 +21,25 @@ def supabase_config(secrets: dict | None = None) -> tuple[str, str] | None:
     return (url, key) if url.startswith("https://") and key else None
 
 
+# Assainissement récursif avant envoi JSON strict (Postgres/jsonb).
+def _sanitize(value):
+    # Valeurs non finies et surrogates isolés rejetés par jsonb -> None/propre.
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return value.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+    if isinstance(value, dict):
+        return {_sanitize(str(k)): _sanitize(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize(v) for v in value]
+    return value
+
+
 def _request(config, method, path, payload=None, prefer="return=minimal"):
     url, key = config
-    data = json.dumps(payload).encode() if payload is not None else None
+    # JSON strict : allow_nan=False lève localement si un non-fini subsiste.
+    data = (json.dumps(_sanitize(payload), allow_nan=False).encode()
+            if payload is not None else None)
     req = urllib.request.Request(
         f"{url}/rest/v1/{path}", data=data, method=method,
         headers={"apikey": key, "Authorization": f"Bearer {key}",
@@ -77,6 +95,13 @@ def save_state(config, key: str, data: dict, updated_by: str = "") -> bool:
                  {"id": key, "data": data, "updated_by": updated_by},
                  prefer="resolution=merge-duplicates,return=minimal")
         return True
+    except urllib.error.HTTPError as exc:
+        # Corps PostgREST remonté (code/message), jamais la clé.
+        try:
+            detail = exc.read().decode("utf-8", "replace")
+        except Exception:
+            detail = ""
+        return f"HTTP {exc.code} {detail}"[:300]
     except Exception as exc:  # détail utile au diagnostic, sans secret
         return f"{type(exc).__name__}: {exc}"[:300]
 

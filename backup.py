@@ -212,11 +212,11 @@ def frame_to_records(frame) -> list:
             elif isinstance(value, bool):
                 clean[str(key)] = value
             elif isinstance(value, (int, float)):
-                clean[str(key)] = value
+                # inf/-inf -> None (JSON strict), nombres finis préservés.
+                clean[str(key)] = value if not isinstance(value, float) or math.isfinite(value) else None
             else:
                 # numpy/pandas scalaires éventuels
                 try:
-                    import math
                     num = float(value)
                     clean[str(key)] = None if math.isnan(num) or math.isinf(num) else num
                 except (TypeError, ValueError):

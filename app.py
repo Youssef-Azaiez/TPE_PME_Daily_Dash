@@ -412,14 +412,16 @@ if df is not None and can(role, "backup"):
             for name, frame in (("transactions", df), ("factures", invoices),
                                 ("salaries", employees), ("chantiers", chantiers)):
                 if frame is not None:
-                    payload[name] = frame.astype(str).where(pd.notna(frame), None).to_dict("records")
+                    # Payload typé (dates/nombres), jamais astype(str).
+                    payload[name] = frame_to_records(frame)
             ok = save_state(supabase_config(configured_secrets), "donnees-metier",
                             payload, st.session_state.get("username", ""))
             if ok is True:
                 audit("Sauvegarde base de données", ", ".join(payload))
                 st.success("Données sauvegardées dans la base.")
             else:
-                st.warning("Base non configurée ou injoignable : rien n'a été sauvegardé.")
+                # Erreur PostgREST affichée pour diagnostic, sans secret.
+                st.warning(f"Base non configurée ou injoignable : rien n'a été sauvegardé. {ok if isinstance(ok, str) else '' }")
         # Sauvegarde locale complète, indépendante de toute base.
         _local = {name: frame_to_records(frame)
                   for name, frame in (("transactions", df), ("factures", invoices),
