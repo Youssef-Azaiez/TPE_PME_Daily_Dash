@@ -91,6 +91,11 @@ def write_audit(action: str, detail: str = "") -> None:
     insert_audit(db_config, entries[-1])
 
 
+if AUTH_MODE == "oidc" and _oidc_role == "admin" and not st.session_state.get("oidc_admin_login_audited"):
+    write_audit("Connexion Admin Ops via OIDC")
+    st.session_state["oidc_admin_login_audited"] = True
+
+
 role = st.session_state.get("role")
 username = st.session_state.get("username")
 if AUTH_MODE == "oidc":
