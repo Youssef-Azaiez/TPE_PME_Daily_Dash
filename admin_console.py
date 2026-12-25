@@ -27,6 +27,7 @@ from auth import (
     validate_session,
 )
 from db import fetch_audit, health_check, insert_audit, load_state, supabase_config
+from persistence import normalize_state_payload
 
 st.set_page_config(
     page_title="Daily Dash · Admin Ops",
@@ -139,11 +140,20 @@ if not audit_entries:
 
 # Les compteurs sont des métadonnées : aucune ligne métier n'est exportée.
 datasets = {}
+payload_schema = None
+payload_valid = False
 saved_payload = saved_state.get("data", {}) if isinstance(saved_state, dict) else {}
-if isinstance(saved_payload, dict):
-    for name, records in saved_payload.items():
-        if isinstance(records, list):
-            datasets[str(name)] = len(records)
+if isinstance(saved_payload, dict) and saved_payload:
+    try:
+        normalized_payload = normalize_state_payload(saved_payload)
+        payload_schema = normalized_payload["schema_version"]
+        datasets = {
+            name: len(normalized_payload["datasets"][name])
+            for name in normalized_payload["datasets"]
+        }
+        payload_valid = True
+    except ValueError:
+        payload_valid = False
 
 snapshot = build_admin_snapshot(
     app_env=app_env,
@@ -207,7 +217,7 @@ if saved_state:
     )
 else:
     st.warning("Aucun état métier persistant n'a été retrouvé pour la clé actuelle.")
-st.caption("Attention : l'état actuel ne couvre pas encore toutes les catégories métier. Cet indicateur ne constitue pas un test de restauration.")
+st.caption(f"Contrat de persistance : {len(datasets)}/13 catégories reconnues · schéma {payload_schema if payload_schema is not None else 'inconnu'}. La présence des catégories ne prouve pas qu'une restauration réelle a été testée.")
 if datasets:
     st.dataframe(
         pd.DataFrame(
