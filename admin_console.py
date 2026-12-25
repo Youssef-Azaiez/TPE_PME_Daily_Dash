@@ -21,12 +21,12 @@ from auth import (
     is_locked,
     load_users,
     log_action,
-    purge_session,
     record_attempt,
     session_expired,
     validate_session,
 )
 from oidc_auth import resolve_oidc_identity
+from security import purge_session
 from db import fetch_audit, health_check, insert_audit, load_state, supabase_config
 from persistence import normalize_state_payload
 
