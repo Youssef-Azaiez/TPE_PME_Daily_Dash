@@ -50,6 +50,22 @@ def resolve_oidc_identity(
         return None, None, "Jeton OIDC expiré."
     if issued_at > current + leeway_seconds or issued_at > expires_at:
         return None, None, "Horodatages OIDC incohérents."
+    try:
+        not_before = float(claims.get("nbf", issued_at))
+    except (TypeError, ValueError):
+        return None, None, "Claim nbf invalide."
+    if not_before > current + leeway_seconds:
+        return None, None, "Jeton OIDC pas encore valide."
+
+    provider = _setting(env, secrets, "OIDC_PROVIDER", "microsoft")
+    auth_config = secrets.get("auth", {})
+    provider_config = auth_config.get(provider, {}) if isinstance(auth_config, Mapping) else {}
+    expected_client = provider_config.get("client_id") if isinstance(provider_config, Mapping) else None
+    audience = claims.get("aud")
+    if expected_client:
+        audiences = audience if isinstance(audience, (list, tuple)) else [audience]
+        if expected_client not in audiences:
+            return None, None, "Audience OIDC incorrecte."
 
     verified = claims.get("email_verified")
     if verified is not None and verified is not True:
