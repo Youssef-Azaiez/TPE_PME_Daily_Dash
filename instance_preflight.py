@@ -24,6 +24,8 @@ def validate_instance_config(env: dict, secrets: dict | None = None) -> Prefligh
     instance_id = str(env.get("DAILY_DASH_INSTANCE_ID") or secrets.get("DAILY_DASH_INSTANCE_ID") or "").strip()
     app_env = str(env.get("APP_ENV") or secrets.get("APP_ENV") or "").strip().lower()
     app_version = str(env.get("DAILY_DASH_VERSION") or secrets.get("DAILY_DASH_VERSION") or "").strip()
+    auth_mode = str(env.get("AUTH_MODE") or secrets.get("AUTH_MODE") or "").strip().lower()
+    oidc_provider = str(env.get("OIDC_PROVIDER") or secrets.get("OIDC_PROVIDER") or "").strip()
     checks = []
 
     if not _INSTANCE_ID.fullmatch(instance_id):
@@ -47,6 +49,15 @@ def validate_instance_config(env: dict, secrets: dict | None = None) -> Prefligh
     else:
         checks.append("Comptes de démonstration désactivés.")
 
+    if auth_mode != "oidc":
+        errors.append("AUTH_MODE doit être oidc en production.")
+    else:
+        checks.append("Authentification OIDC activée.")
+    if not oidc_provider:
+        errors.append("OIDC_PROVIDER doit identifier un fournisseur configuré.")
+    else:
+        checks.append("Fournisseur OIDC déclaré.")
+    
     if not supabase_config({**secrets, **env}):
         errors.append("Connexion Supabase HTTPS et clé de service absentes ou invalides.")
     else:
