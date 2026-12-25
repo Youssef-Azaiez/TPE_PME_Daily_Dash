@@ -14,7 +14,7 @@ def production_config():
         "SUPABASE_KEY": "test-key-not-a-real-secret",
         "auth": {
             "redirect_uri": "https://client.example.com/oauth2callback",
-            "cookie_secret": "dummy-cookie-secret",
+            "cookie_secret": "x" * 48,
             "microsoft": {
                 "client_id": "dummy-client-id",
                 "client_secret": "dummy-client-secret",
