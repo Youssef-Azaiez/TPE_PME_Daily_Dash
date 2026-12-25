@@ -26,6 +26,11 @@ def validate_instance_config(env: dict, secrets: dict | None = None) -> Prefligh
     app_version = str(env.get("DAILY_DASH_VERSION") or secrets.get("DAILY_DASH_VERSION") or "").strip()
     auth_mode = str(env.get("AUTH_MODE") or secrets.get("AUTH_MODE") or "").strip().lower()
     oidc_provider = str(env.get("OIDC_PROVIDER") or secrets.get("OIDC_PROVIDER") or "").strip()
+    expected_issuer = str(env.get("OIDC_EXPECTED_ISSUER") or secrets.get("OIDC_EXPECTED_ISSUER") or "").strip()
+    allowed_tenants = str(env.get("OIDC_ALLOWED_TENANTS") or secrets.get("OIDC_ALLOWED_TENANTS") or "").strip()
+    auth_config = secrets.get("auth", {})
+    provider_config = auth_config.get(oidc_provider, {}) if isinstance(auth_config, dict) else {}
+    role_map = secrets.get("oidc_roles", {})
     checks = []
 
     if not _INSTANCE_ID.fullmatch(instance_id):
@@ -57,6 +62,28 @@ def validate_instance_config(env: dict, secrets: dict | None = None) -> Prefligh
         errors.append("OIDC_PROVIDER doit identifier un fournisseur configuré.")
     else:
         checks.append("Fournisseur OIDC déclaré.")
+    if not expected_issuer.startswith("https://"):
+        errors.append("OIDC_EXPECTED_ISSUER HTTPS doit être explicitement configuré.")
+    else:
+        checks.append("Issuer OIDC verrouillé.")
+    if not allowed_tenants:
+        errors.append("OIDC_ALLOWED_TENANTS doit contenir au moins un tenant autorisé.")
+    else:
+        checks.append("Liste de tenants autorisés déclarée.")
+    if not isinstance(auth_config, dict) or not auth_config.get("redirect_uri") or not auth_config.get("cookie_secret"):
+        errors.append("Configuration OIDC partagée auth.redirect_uri/auth.cookie_secret absente.")
+    elif not str(auth_config.get("redirect_uri")).startswith("https://"):
+        errors.append("auth.redirect_uri doit utiliser HTTPS en production.")
+    elif not isinstance(provider_config, dict) or not all(provider_config.get(k) for k in ("client_id", "client_secret", "server_metadata_url")):
+        errors.append("Configuration du client OIDC absente (client_id/client_secret/server_metadata_url).")
+    else:
+        checks.append("Client OIDC configuré (secrets masqués).")
+    if not isinstance(role_map, dict) or not role_map:
+        errors.append("Aucun mapping oidc_roles explicite n'est configuré.")
+    elif any(not re.fullmatch(r"[a-f0-9]{64}", str(key)) or value not in {"admin", "user", "viewer"} for key, value in role_map.items()):
+        errors.append("Le mapping oidc_roles contient une clé ou un rôle invalide.")
+    else:
+        checks.append("Mapping d'identités et rôles validé.")
     
     if not supabase_config({**secrets, **env}):
         errors.append("Connexion Supabase HTTPS et clé de service absentes ou invalides.")
