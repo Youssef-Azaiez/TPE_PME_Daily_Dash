@@ -1,50 +1,82 @@
-# Authentification OIDC et MFA — décision d'architecture
+# Authentification OIDC et MFA — implémentation initiale
 
-## Décision technique
+## Décision
 
-Utiliser l'authentification native Streamlit via OpenID Connect :
-- `st.login()` pour déléguer l'authentification ;
-- `st.user` pour lire les claims d'identité ;
+Daily Dash utilise l'authentification native Streamlit via OpenID Connect :
+- `st.login()` pour lancer le flux ;
+- `st.user` pour lire les claims ;
 - `st.logout()` pour fermer la session.
 
-La documentation Streamlit indique que cette intégration accepte les fournisseurs OIDC tels que Microsoft Entra ID, Google Identity, Okta et Auth0. Elle gère les mécanismes OIDC state/nonce. La configuration doit rester dans le gestionnaire de secrets, jamais dans Git.
+Microsoft Entra ID est le fournisseur de première intégration (`OIDC_PROVIDER=microsoft`). Le résolveur reste compatible avec tout fournisseur OIDC supporté par Streamlit, sous réserve de claims compatibles. Google, Okta et Auth0 restent possibles par configuration.
 
-Références :
+Références officielles :
 - https://docs.streamlit.io/develop/concepts/connections/authentication
 - https://docs.streamlit.io/develop/api-reference/user/st.login
 - https://docs.streamlit.io/develop/api-reference/user/st.user
 
-## Authentification ≠ autorisation
+## Configuration d'une installation
 
-OIDC identifie une personne, mais ne lui attribue pas automatiquement les droits métier. Le mapping vers les rôles Daily Dash doit rester explicite et fail-closed :
-- admin : administration de l'installation ;
-- user : opérations métier autorisées ;
-- viewer : lecture seule.
+Dans le gestionnaire de secrets du déploiement, et jamais dans Git :
 
-L'adresse email seule n'est pas une preuve suffisante d'autorisation. Le mapping doit utiliser une identité stable (issuer + subject) ou un identifiant de groupe validé, avec liste d'accès autorisée par le client. Tout compte absent/inconnu est refusé.
+```toml
+APP_ENV = "production"
+AUTH_MODE = "oidc"
+OIDC_PROVIDER = "microsoft"
+DAILY_DASH_INSTANCE_ID = "client-01"
+DAILY_DASH_VERSION = "1.0.0"
+OIDC_EXPECTED_ISSUER = "https://login.microsoftonline.com/<TENANT_ID>/v2.0"
+OIDC_ALLOWED_TENANTS = "<TENANT_ID>"
 
-## MFA
+[auth]
+redirect_uri = "https://<DOMAINE_CLIENT>/oauth2callback"
+cookie_secret = "<SECRET_ALEATOIRE_LONG_ET_UNIQUE>"
 
-Le MFA est imposé dans la politique du fournisseur d'identité (par exemple Microsoft Entra Conditional Access ou politique équivalente), pas codé dans l'application. Les comptes privilégiés doivent être protégés par MFA résistant au phishing si le fournisseur et le contexte le permettent.
+[auth.microsoft]
+client_id = "<CLIENT_ID>"
+client_secret = "<CLIENT_SECRET>"
+server_metadata_url = "https://login.microsoftonline.com/<TENANT_ID>/v2.0/.well-known/openid-configuration"
 
-## Phasage d'implémentation
+[oidc_roles]
+# Clé = SHA-256 de issuer + caractère NUL + subject (sub).
+# Valeur = rôle local explicitement attribué : admin, user ou viewer.
+"<IDENTITY_SHA256>" = "admin"
+```
 
-1. Choisir le fournisseur avec le client (Entra ID si environnement Microsoft 365 déjà administré ; sinon Google Workspace/Identity ou autre OIDC).
-2. Créer une application OIDC distincte pour chaque installation, avec redirect URI exacte et secrets indépendants.
-3. Ajouter `streamlit[auth]` (Authlib requis par Streamlit) et tester la version résolue en CI.
-4. Implémenter une couche `identity_provider` qui transforme les claims OIDC en identité stable ; ne jamais exposer les tokens.
-5. Implémenter un mapping local des rôles et une liste d'accès autorisée ; aucun rôle par défaut.
-6. Remplacer progressivement le login PBKDF2 de l'app et de la console Admin Ops ; conserver un mode de secours uniquement pour développement local.
-7. Ajouter tests d'accès refusé, compte supprimé, rôle modifié, issuer incorrect, session expirée, logout et redirection.
-8. Activer MFA côté IdP, vérifier les journaux d'authentification et documenter la procédure de récupération.
+Les marqueurs entre chevrons sont des placeholders, pas des valeurs à copier. Chaque installation possède son propre client OIDC, son secret, son cookie secret, son tenant/issuer autorisé et sa liste de rôles.
 
-## Bloqueurs avant implémentation
+Calculer la clé de rôle sans enregistrer l'email :
+```bash
+python -c "from oidc_auth import identity_digest; print(identity_digest('https://login.microsoftonline.com/<TENANT_ID>/v2.0', '<SUBJECT_CLAIM>'))"
+```
 
-Le choix de fournisseur n'est pas encore confirmé. Ne pas coder une intégration spécifique ou créer des clients OAuth sans décision. Les secrets, redirect URI et politiques MFA sont propres à chaque client.
+Ne pas utiliser l'adresse email comme identifiant d'autorisation. Le résolveur utilise `iss + sub`, vérifie les horodatages `iat/exp`, l'issuer attendu si configuré, le tenant autorisé et la présence d'un rôle explicite. Une identité non mappée est refusée. Aucun token n'est exposé à l'application.
 
-## Risques à traiter
+## MFA et accès privilégiés
 
-- Streamlit précise que les horodatages d'émission et d'expiration des ID tokens ne sont pas automatiquement contrôlés pour toutes les règles métier : prévoir une politique de durée de session et une vérification explicite.
-- La déconnexion locale ne garantit pas la déconnexion globale de tous les onglets déjà ouverts.
+Le MFA est imposé dans la politique Microsoft Entra (Conditional Access ou politique équivalente), pas implémenté par un code MFA maison dans Daily Dash. Les administrateurs doivent être couverts par une politique MFA forte ; privilégier des méthodes résistantes au phishing quand disponibles. Vérifier la politique réellement appliquée dans le tenant du client avant l'ouverture de l'application.
+
+## RBAC
+
+OIDC authentifie l'identité, mais ne confère aucun rôle. Le mapping local `[oidc_roles]` attribue exclusivement :
+- `admin` : administration de l'installation ;
+- `user` : opérations métier autorisées ;
+- `viewer` : lecture seule.
+
+L'application principale et la console Admin Ops utilisent le même résolveur. La console reste accessible uniquement si le rôle calculé est exactement `admin`.
+
+## Mode de transition
+
+- `AUTH_MODE=oidc` active OIDC.
+- `AUTH_MODE=password` conserve le login PBKDF2 historique pour le développement et les environnements de transition contrôlés.
+- Une valeur inconnue échoue en mode fermé.
+- Ne pas laisser `AUTH_MODE=password` sur une installation client de production.
+
+## Limites et contrôles avant production
+
+- Le MFA n'est pas activé automatiquement par le code : la politique doit être créée et vérifiée dans Entra.
+- Les secrets OIDC ne sont pas créés par ce dépôt et ne doivent jamais être commités.
+- Streamlit ne vérifie pas automatiquement toutes les règles d'expiration des ID tokens ; le résolveur vérifie `iat/exp` à chaque exécution, avec une tolérance limitée. La durée du cookie Streamlit et les sessions multi-onglets restent à traiter dans les contrôles d'exploitation.
+- Logout OIDC termine la session courante ; les autres sessions Streamlit déjà ouvertes doivent être considérées séparément.
 - OIDC ne remplace ni RBAC, ni audit, ni contrôle d'accès à la base.
-- Ne pas activer `expose_tokens` sauf besoin documenté et validé.
+- Ne pas activer `expose_tokens` sans besoin documenté et validation sécurité.
+- Avant données réelles : tester login, logout, identité non mappée, mauvais tenant, mauvais issuer, jeton expiré, compte désactivé côté IdP, rôle retiré et accès Admin Ops.
