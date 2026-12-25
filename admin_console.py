@@ -141,7 +141,6 @@ if not audit_entries:
 # Les compteurs sont des métadonnées : aucune ligne métier n'est exportée.
 datasets = {}
 payload_schema = None
-payload_valid = False
 saved_payload = saved_state.get("data", {}) if isinstance(saved_state, dict) else {}
 if isinstance(saved_payload, dict) and saved_payload:
     try:
@@ -151,9 +150,8 @@ if isinstance(saved_payload, dict) and saved_payload:
             name: len(normalized_payload["datasets"][name])
             for name in normalized_payload["datasets"]
         }
-        payload_valid = True
     except ValueError:
-        payload_valid = False
+        datasets = {}
 
 snapshot = build_admin_snapshot(
     app_env=app_env,
