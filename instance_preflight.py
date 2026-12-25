@@ -28,9 +28,10 @@ def validate_instance_config(env: dict, secrets: dict | None = None) -> Prefligh
     oidc_provider = str(env.get("OIDC_PROVIDER") or secrets.get("OIDC_PROVIDER") or "").strip()
     expected_issuer = str(env.get("OIDC_EXPECTED_ISSUER") or secrets.get("OIDC_EXPECTED_ISSUER") or "").strip()
     allowed_tenants = str(env.get("OIDC_ALLOWED_TENANTS") or secrets.get("OIDC_ALLOWED_TENANTS") or "").strip()
-    auth_config = secrets.get("auth", {})
+    config = {**secrets, **env}
+    auth_config = config.get("auth", {})
     provider_config = auth_config.get(oidc_provider, {}) if isinstance(auth_config, dict) else {}
-    role_map = secrets.get("oidc_roles", {})
+    role_map = config.get("oidc_roles", {})
     checks = []
 
     if not _INSTANCE_ID.fullmatch(instance_id):
