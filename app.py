@@ -146,6 +146,9 @@ if AUTH_MODE == "oidc":
         st.session_state["role"] = _oidc_role
         st.session_state.setdefault("login_at", time.time())
         st.session_state["last_activity"] = time.time()
+        if not st.session_state.get("oidc_login_audited"):
+            audit("Connexion OIDC", f"Fournisseur {OIDC_PROVIDER}")
+            st.session_state["oidc_login_audited"] = True
     else:
         purge_session(st.session_state)
     with st.sidebar:
