@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import platform
+import re
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 
@@ -17,6 +18,12 @@ def _package_version(package: str) -> str | None:
         return version(package)
     except PackageNotFoundError:
         return None
+
+
+def safe_filename_token(value: str) -> str:
+    """Convertit un identifiant d'instance en composant de nom de fichier sûr."""
+    token = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "")).strip(".-_")
+    return token[:64] or "instance"
 
 
 def build_admin_snapshot(
