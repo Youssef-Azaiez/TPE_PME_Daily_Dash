@@ -6,6 +6,8 @@ def production_config():
         "DAILY_DASH_INSTANCE_ID": "client-alpha",
         "APP_ENV": "production",
         "DAILY_DASH_VERSION": "1.0.0",
+        "AUTH_MODE": "oidc",
+        "OIDC_PROVIDER": "microsoft",
         "SUPABASE_URL": "https://example.supabase.co",
         "SUPABASE_KEY": "test-key-not-a-real-secret",
     }
@@ -51,3 +53,18 @@ def test_invalid_instance_id_fails_closed():
     result = validate_instance_config(config)
     assert not result.ok
     assert result.instance_id is None
+
+def test_password_mode_is_rejected_for_production_installations():
+    config = production_config()
+    config["AUTH_MODE"] = "password"
+    result = validate_instance_config(config)
+    assert not result.ok
+    assert any("AUTH_MODE" in error for error in result.errors)
+
+
+def test_missing_oidc_provider_is_rejected():
+    config = production_config()
+    config.pop("OIDC_PROVIDER")
+    result = validate_instance_config(config)
+    assert not result.ok
+    assert any("OIDC_PROVIDER" in error for error in result.errors)
