@@ -26,6 +26,7 @@ from auth import (
     session_expired,
     validate_session,
 )
+from oidc_auth import resolve_oidc_identity
 from db import fetch_audit, health_check, insert_audit, load_state, supabase_config
 from persistence import normalize_state_payload
 
@@ -44,10 +45,31 @@ except Exception:
     secrets = {}
 
 app_env = str(os.getenv("APP_ENV") or secrets.get("APP_ENV") or "").strip().lower()
-try:
-    users = load_users(secrets, environment=app_env)
-except (RuntimeError, ValueError) as exc:
-    st.error(f"Configuration d'authentification invalide : {exc}")
+AUTH_MODE = str(os.getenv("AUTH_MODE") or secrets.get("AUTH_MODE") or "password").strip().lower()
+if AUTH_MODE == "oidc":
+    OIDC_PROVIDER = str(os.getenv("OIDC_PROVIDER") or secrets.get("OIDC_PROVIDER") or "microsoft").strip()
+    try:
+        _claims = dict(st.user)
+        _claims["is_logged_in"] = bool(getattr(st.user, "is_logged_in", False))
+    except Exception:
+        _claims = {"is_logged_in": False}
+    _oidc_username, _oidc_role, _oidc_error = resolve_oidc_identity(_claims, secrets, os.environ)
+    users = {}
+    if _oidc_role:
+        st.session_state["username"] = _oidc_username
+        st.session_state["role"] = _oidc_role
+        st.session_state.setdefault("login_at", time.time())
+        st.session_state["last_activity"] = time.time()
+    else:
+        purge_session(st.session_state)
+elif AUTH_MODE == "password":
+    try:
+        users = load_users(secrets, environment=app_env)
+    except (RuntimeError, ValueError) as exc:
+        st.error(f"Configuration d'authentification invalide : {exc}")
+        st.stop()
+else:
+    st.error("AUTH_MODE invalide : accès refusé.")
     st.stop()
 
 db_config = supabase_config(secrets)
@@ -56,27 +78,21 @@ db_config = supabase_config(secrets)
 def write_audit(action: str, detail: str = "") -> None:
     """Journalise l'action admin sans inclure de secret ni de donnée métier."""
     username = st.session_state.get("username", "")
-    role = st.session_state.get("role", "")
-    if not username:
-        return
-    entries = log_action(
-        st.session_state.setdefault("audit", []),
-        username,
-        role,
-        action,
-        detail,
-    )
-    insert_audit(db_config, entries[-1])
-
-
-role = st.session_state.get("role")
+    role = st.session_state.get("role")
 username = st.session_state.get("username")
-if role and not validate_session(users, username, role):
+if AUTH_MODE == "oidc":
+    if not _oidc_role or role != _oidc_role or username != _oidc_username:
+        purge_session(st.session_state)
+        role = None
+    elif session_expired(st.session_state.get("last_activity", 0), time.time(),
+                         st.session_state.get("login_at")):
+        purge_session(st.session_state)
+        role = None
+elif role and not validate_session(users, username, role):
     purge_session(st.session_state)
     role = None
 elif role and session_expired(
-    st.session_state.get("last_activity", 0),
-    time.time(),
+    st.session_state.get("last_activity", 0), time.time(),
     st.session_state.get("login_at"),
 ):
     purge_session(st.session_state)
@@ -85,27 +101,36 @@ elif role:
     st.session_state["last_activity"] = time.time()
 
 if not role:
-    with st.form("admin_login"):
-        login = st.text_input("Identifiant")
-        password = st.text_input("Mot de passe", type="password")
-        submitted = st.form_submit_button("Connexion administrateur")
-    if submitted:
-        now = time.time()
-        attempts = attempt_state(login, now)
-        if is_locked(attempts, now):
-            st.error("Connexion temporairement verrouillée.")
-        else:
-            authenticated_role = authenticate(users, login, password)
-            record_attempt(login, bool(authenticated_role), now)
-            if authenticated_role == "admin":
-                st.session_state["username"] = login.strip().lower()
-                st.session_state["role"] = authenticated_role
-                st.session_state["last_activity"] = now
-                st.session_state["login_at"] = now
-                write_audit("Connexion Admin Ops")
-                st.rerun()
+    if AUTH_MODE == "oidc":
+        st.info("Authentification administrateur via le fournisseur d'identité.")
+        if _claims.get("is_logged_in"):
+            st.error(_oidc_error or "Compte non autorisé pour Admin Ops.")
+            if st.button("Changer de compte"):
+                st.logout()
+        elif st.button("Connexion professionnelle"):
+            st.login(OIDC_PROVIDER)
+    else:
+        with st.form("admin_login"):
+            login = st.text_input("Identifiant")
+            password = st.text_input("Mot de passe", type="password")
+            submitted = st.form_submit_button("Connexion administrateur")
+        if submitted:
+            now = time.time()
+            attempts = attempt_state(login, now)
+            if is_locked(attempts, now):
+                st.error("Connexion temporairement verrouillée.")
             else:
-                st.error("Accès administrateur refusé.")
+                authenticated_role = authenticate(users, login, password)
+                record_attempt(login, bool(authenticated_role), now)
+                if authenticated_role == "admin":
+                    st.session_state["username"] = login.strip().lower()
+                    st.session_state["role"] = authenticated_role
+                    st.session_state["last_activity"] = now
+                    st.session_state["login_at"] = now
+                    write_audit("Connexion Admin Ops")
+                    st.rerun()
+                else:
+                    st.error("Accès administrateur refusé.")
     st.stop()
 
 if role != "admin":
@@ -118,7 +143,10 @@ with st.sidebar:
     if st.button("Se déconnecter"):
         write_audit("Déconnexion Admin Ops")
         purge_session(st.session_state)
-        st.rerun()
+        if AUTH_MODE == "oidc":
+            st.logout()
+        else:
+            st.rerun()
 
 instance_id = str(
     os.getenv("DAILY_DASH_INSTANCE_ID")
