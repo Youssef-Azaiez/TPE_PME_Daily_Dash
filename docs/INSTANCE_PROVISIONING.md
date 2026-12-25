@@ -19,7 +19,7 @@ Pour chaque client, créer et documenter :
 |---|---|
 | `APP_ENV` | `production` |
 | `DAILY_DASH_INSTANCE_ID` | 3–63 caractères, minuscules, chiffres et tirets |
-| `DAILY_DASH_VERSION` | version immuable déployée |
+| `DAILY_DASH_VERSION` | version immuable déployée |\n| `AUTH_MODE` | `oidc` obligatoire en production |\n| `OIDC_PROVIDER` | nom du fournisseur configuré, `microsoft` pour Entra ID |\n| `OIDC_EXPECTED_ISSUER` | issuer HTTPS exact du tenant |\n| `OIDC_ALLOWED_TENANTS` | liste explicite des tenants autorisés |\n| `[auth]` et `[auth.<provider>]` | redirect URI HTTPS, cookie secret fort et client OIDC |\n| `[oidc_roles]` | mapping explicite des identités vers admin/user/viewer |
 | `SUPABASE_URL` | URL HTTPS du projet dédié |
 | `SUPABASE_KEY` | clé gardée dans le gestionnaire de secrets du déploiement |
 | `[users]` | comptes nominatifs, mots de passe hachés uniquement tant que l'ancien mode reste actif |
@@ -34,7 +34,7 @@ Depuis l'environnement du déploiement, exécuter :
 python scripts/preflight_instance.py
 ```
 
-Le contrôle échoue si l'environnement n'est pas production, si l'identifiant ou la version manque, si les comptes de démonstration sont activés ou si la configuration Supabase HTTPS est absente. Il n'effectue aucune écriture ni migration SQL.
+Le contrôle échoue si l'environnement n'est pas production, si l'identifiant ou la version manque, si les comptes de démonstration sont activés, si OIDC/issuer/tenant/mapping de rôles ne sont pas configurés ou si la configuration Supabase HTTPS est absente. Il n'effectue aucune écriture ni migration SQL.
 
 Ce contrôle confirme la présence de la configuration, pas que la base est réellement dédiée. Cette dernière preuve doit être enregistrée dans le dossier d'exploitation du client : projet Supabase distinct, URL/projet vérifié par l'opérateur, accès restreints, sauvegarde et test de restauration.
 
