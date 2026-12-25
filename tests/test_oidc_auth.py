@@ -59,3 +59,20 @@ def test_unverified_email_is_denied_when_claim_is_present():
 def test_missing_subject_or_login_state_is_denied():
     assert resolve_oidc_identity(claims(sub=""), {}, now=1_500)[1] is None
     assert resolve_oidc_identity(claims(is_logged_in=False), {}, now=1_500)[1] is None
+
+def test_not_before_and_client_audience_are_validated():
+    assert resolve_oidc_identity(
+        claims(nbf=1_600), {}, now=1_500
+    )[1] is None
+    secrets = {
+        "auth": {"microsoft": {"client_id": "expected-client"}},
+        "oidc_roles": {
+            identity_digest(claims()["iss"], claims()["sub"]): "admin"
+        },
+    }
+    assert resolve_oidc_identity(
+        claims(aud="different-client"), secrets, now=1_500
+    )[1] is None
+    assert resolve_oidc_identity(
+        claims(aud="expected-client"), secrets, now=1_500
+    )[1] == "admin"
