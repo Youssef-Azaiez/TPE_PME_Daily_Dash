@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from db import supabase_config
@@ -30,7 +31,7 @@ def validate_instance_config(env: dict, secrets: dict | None = None) -> Prefligh
     allowed_tenants = str(env.get("OIDC_ALLOWED_TENANTS") or secrets.get("OIDC_ALLOWED_TENANTS") or "").strip()
     config = {**secrets, **env}
     auth_config = config.get("auth", {})
-    provider_config = auth_config.get(oidc_provider, {}) if isinstance(auth_config, dict) else {}
+    provider_config = auth_config.get(oidc_provider, {}) if isinstance(auth_config, Mapping) else {}
     role_map = config.get("oidc_roles", {})
     checks = []
 
@@ -71,15 +72,19 @@ def validate_instance_config(env: dict, secrets: dict | None = None) -> Prefligh
         errors.append("OIDC_ALLOWED_TENANTS doit contenir au moins un tenant autorisé.")
     else:
         checks.append("Liste de tenants autorisés déclarée.")
-    if not isinstance(auth_config, dict) or not auth_config.get("redirect_uri") or not auth_config.get("cookie_secret"):
+    if not isinstance(auth_config, Mapping) or not auth_config.get("redirect_uri") or not auth_config.get("cookie_secret"):
         errors.append("Configuration OIDC partagée auth.redirect_uri/auth.cookie_secret absente.")
     elif not str(auth_config.get("redirect_uri")).startswith("https://"):
         errors.append("auth.redirect_uri doit utiliser HTTPS en production.")
-    elif not isinstance(provider_config, dict) or not all(provider_config.get(k) for k in ("client_id", "client_secret", "server_metadata_url")):
+    elif len(str(auth_config.get("cookie_secret"))) < 32:
+        errors.append("auth.cookie_secret doit contenir au moins 32 caractères.")
+    elif not isinstance(provider_config, Mapping) or not all(provider_config.get(k) for k in ("client_id", "client_secret", "server_metadata_url")):
         errors.append("Configuration du client OIDC absente (client_id/client_secret/server_metadata_url).")
+    elif not str(provider_config.get("server_metadata_url")).startswith("https://"):
+        errors.append("server_metadata_url doit utiliser HTTPS.")
     else:
         checks.append("Client OIDC configuré (secrets masqués).")
-    if not isinstance(role_map, dict) or not role_map:
+    if not isinstance(role_map, Mapping) or not role_map:
         errors.append("Aucun mapping oidc_roles explicite n'est configuré.")
     elif any(not re.fullmatch(r"[a-f0-9]{64}", str(key)) or value not in {"admin", "user", "viewer"} for key, value in role_map.items()):
         errors.append("Le mapping oidc_roles contient une clé ou un rôle invalide.")
