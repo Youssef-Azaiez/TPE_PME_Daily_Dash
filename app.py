@@ -408,23 +408,25 @@ _explicit_db_import = bool(uploaded or invoices_file is not None or employees_fi
                            or clients_file is not None or suppliers_file is not None
                            or chantiers_file is not None or chantier_costs_file is not None
                            or any(file is not None for file in btp_files.values()))
-if (not st.session_state.get("db_restore_checked") and not _explicit_db_import
-        and not demo and not st.session_state.get("restored_datasets")):
+if not st.session_state.get("db_restore_checked"):
     st.session_state["db_restore_checked"] = True
-    _db_saved = load_state(supabase_config(configured_secrets), "donnees-metier")
-    if _db_saved and isinstance(_db_saved.get("data"), dict):
-        try:
-            _db_payload, _db_frames = restore_state_payload(_db_saved["data"])
-            st.session_state["restored_datasets"] = _db_frames
-            st.session_state["restored_rules"] = _db_payload["rules"]
-            st.session_state["detection_decisions"] = _db_payload["decisions"]
-            st.session_state["decisions_rapprochement"] = decisions_from_json(
-                _db_payload["match_decisions"])
-            st.session_state["pending_settings"] = _db_payload["settings"]
-            audit("Rechargement automatique base de données",
-                  f"schéma {_db_payload['schema_version']}")
-        except ValueError as exc:
-            st.error(f"État persistant invalide : {exc}. Aucune donnée n'a été restaurée.")
+    if not _explicit_db_import and not demo and not st.session_state.get("restored_datasets"):
+        _db_saved = load_state(supabase_config(configured_secrets), "donnees-metier")
+        if _db_saved and isinstance(_db_saved.get("data"), dict):
+            try:
+                _db_payload, _db_frames = restore_state_payload(_db_saved["data"])
+                st.session_state["restored_datasets"] = _db_frames
+                st.session_state["restored_rules"] = _db_payload["rules"]
+                st.session_state["detection_decisions"] = _db_payload["decisions"]
+                st.session_state["decisions_rapprochement"] = decisions_from_json(
+                    _db_payload["match_decisions"])
+                st.session_state["pending_settings"] = _db_payload["settings"]
+                audit("Rechargement automatique base de données",
+                      f"schéma {_db_payload['schema_version']}")
+                # Repassage nécessaire pour appliquer les paramètres avant les widgets.
+                st.rerun()
+            except ValueError as exc:
+                st.error(f"État persistant invalide : {exc}. Aucune donnée n'a été restaurée.")
 
 # --- Persistance métier : sauvegarde et rechargement depuis la base ---
 if df is not None and can(role, "backup"):
