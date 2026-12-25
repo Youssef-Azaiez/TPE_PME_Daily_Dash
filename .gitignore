@@ -22,3 +22,6 @@ uploads/
 *.json.bak
 daily-dash-sauvegarde*.json
 venv/
+
+# Flux récurrents saisis en local, jamais versionnés
+data/flux_recurrents_locaux.json
