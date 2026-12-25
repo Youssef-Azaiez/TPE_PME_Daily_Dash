@@ -14,7 +14,7 @@ import time
 import pandas as pd
 import streamlit as st
 
-from admin_ops import build_admin_snapshot, diagnostic_json
+from admin_ops import build_admin_snapshot, diagnostic_json, safe_filename_token
 from auth import (
     attempt_state,
     authenticate,
@@ -255,6 +255,6 @@ st.caption("Le fichier contient uniquement des métadonnées techniques et des c
 st.download_button(
     "Télécharger le diagnostic JSON",
     data=diagnostic_json(snapshot),
-    file_name=f"daily-dash-diagnostic-{instance_id}.json",
+    file_name=f"daily-dash-diagnostic-{safe_filename_token(instance_id)}.json",
     mime="application/json",
 )
