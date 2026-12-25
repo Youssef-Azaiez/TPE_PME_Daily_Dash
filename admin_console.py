@@ -152,6 +152,12 @@ if not role:
 
 if role != "admin":
     st.error("Cette console est réservée au rôle administrateur.")
+    if st.button("Se déconnecter ou changer de compte"):
+        purge_session(st.session_state)
+        if AUTH_MODE == "oidc":
+            st.logout()
+        else:
+            st.rerun()
     st.stop()
 
 with st.sidebar:
