@@ -215,7 +215,9 @@ if saved_state:
     )
 else:
     st.warning("Aucun état métier persistant n'a été retrouvé pour la clé actuelle.")
-st.caption(f"Contrat de persistance : {len(datasets)}/13 catégories reconnues · schéma {payload_schema if payload_schema is not None else 'inconnu'}. La présence des catégories ne prouve pas qu'une restauration réelle a été testée.")
+if saved_state and not datasets:
+    st.error("Le payload métier est invalide ou incompatible : inventaire non certifié.")
+st.caption(f"Contrat de persistance : {len(datasets)}/13 catégories reconnues · schéma {payload_schema if payload_schema is not None else 'inconnu'}. Cela ne remplace pas un test de restauration complet.")
 if datasets:
     st.dataframe(
         pd.DataFrame(
