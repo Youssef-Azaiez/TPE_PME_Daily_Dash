@@ -24,6 +24,7 @@ from btp import (achats_analysis, btp_quality_report, chantier_fiche, coherence_
                  sous_traitants_analysis, supplier_due, supplier_schedule)
 from backup import (build_backup, frame_to_records, is_encrypted_backup,
                     read_backup, restore_datasets)
+from persistence import build_state_payload, restore_state_payload
 from dashboard import executive_dashboard, filter_notice, notifications
 from formatting import fmt_eur, format_frame, widget_key
 # Module facturation électronique (données fictives, aucune transmission).
@@ -402,18 +403,61 @@ for _mod, _file in btp_files.items():
             st.error(safe_error_message(f"Import {_mod}", e))
             btp_data[_mod] = None
 
+# --- Rechargement automatique de l'état métier persistant ---
+_explicit_db_import = bool(uploaded or invoices_file is not None or employees_file is not None
+                           or clients_file is not None or suppliers_file is not None
+                           or chantiers_file is not None or chantier_costs_file is not None
+                           or any(file is not None for file in btp_files.values()))
+if (not st.session_state.get("db_restore_checked") and not _explicit_db_import
+        and not demo and not st.session_state.get("restored_datasets")):
+    st.session_state["db_restore_checked"] = True
+    _db_saved = load_state(supabase_config(configured_secrets), "donnees-metier")
+    if _db_saved and isinstance(_db_saved.get("data"), dict):
+        try:
+            _db_payload, _db_frames = restore_state_payload(_db_saved["data"])
+            st.session_state["restored_datasets"] = _db_frames
+            st.session_state["restored_rules"] = _db_payload["rules"]
+            st.session_state["detection_decisions"] = _db_payload["decisions"]
+            st.session_state["decisions_rapprochement"] = decisions_from_json(
+                _db_payload["match_decisions"])
+            st.session_state["pending_settings"] = _db_payload["settings"]
+            audit("Rechargement automatique base de données",
+                  f"schéma {_db_payload['schema_version']}")
+        except ValueError as exc:
+            st.error(f"État persistant invalide : {exc}. Aucune donnée n'a été restaurée.")
+
 # --- Persistance métier : sauvegarde et rechargement depuis la base ---
 if df is not None and can(role, "backup"):
     with st.sidebar:
         st.header("💾 Base de données")
         if st.button("Sauvegarder les données actuelles", width="stretch"):
             require(role, "backup")
-            payload = {}
-            for name, frame in (("transactions", df), ("factures", invoices),
-                                ("salaries", employees), ("chantiers", chantiers)):
-                if frame is not None:
-                    # Payload typé (dates/nombres), jamais astype(str).
-                    payload[name] = frame_to_records(frame)
+            _db_datasets = {
+                "transactions": df, "factures": invoices, "salaries": employees,
+                "chantiers": chantiers, "clients": clients, "fournisseurs": suppliers,
+                "couts_chantiers": chantier_costs,
+                "achats": btp_data["achats"], "cautions": btp_data["cautions"],
+                "documents": btp_data["documents"],
+                "sous_traitants": btp_data["sous_traitants"],
+                "echeances": btp_data["echeances"],
+                "validations": st.session_state.get("validations_locales", btp_data["validations"]),
+            }
+            _db_records = {name: frame_to_records(frame)
+                           for name, frame in _db_datasets.items()}
+            payload = build_state_payload(
+                _db_records,
+                rules=rules,
+                decisions=st.session_state.get("detection_decisions", {}),
+                settings={
+                    "opening_balance": float(opening_balance),
+                    "forecast": {
+                        "client_delay_days": int(st.session_state.get("forecast_delay_days", 0)),
+                        "revenue_change_pct": int(st.session_state.get("forecast_revenue_change", 0)),
+                    },
+                },
+                match_decisions=decisions_to_json(
+                    st.session_state.get("decisions_rapprochement", [])),
+            )
             ok = save_state(supabase_config(configured_secrets), "donnees-metier",
                             payload, st.session_state.get("username", ""))
             if ok is True:
