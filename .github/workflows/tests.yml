@@ -18,7 +18,7 @@ jobs:
           pip install -r requirements.txt
           pip install -r requirements-dev.txt
       - name: Compilation Python
-        run: python -m compileall -q app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py demo_pilotage.py formatting.py security.py admin_ops.py admin_console.py persistence.py instance_preflight.py scripts/preflight_instance.py
+        run: python -m compileall -q app.py auth.py backup.py btp.py core.py core_operations.py dashboard.py db.py demo_pilotage.py formatting.py security.py admin_ops.py admin_console.py persistence.py instance_preflight.py scripts/preflight_instance.py oidc_auth.py
       - name: Ruff
         run: ruff check .
       - name: Bandit
