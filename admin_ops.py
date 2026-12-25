@@ -33,7 +33,7 @@ def build_admin_snapshot(
     counts = {
         str(name): max(0, int(count))
         for name, count in datasets.items()
-        if isinstance(count, int) and not isinstance(count, bool)
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0
     }
     roles = {}
     for record in users.values():
