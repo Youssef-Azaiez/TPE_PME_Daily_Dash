@@ -125,79 +125,119 @@ def _demo_datasets():
 # --- Connexion sécurisée et droits d'accès ---
 try:
     configured_secrets = dict(st.secrets)
-except Exception:  # secrets absents en environnement local
+except Exception:
     configured_secrets = {}
-# Démonstration JAMAIS par défaut : APP_ENV=demo ou ALLOW_DEMO_USERS=true
-# explicites (variable ou secrets), données fictives uniquement. Sans
-# [users] ni activation démo, le démarrage est refusé (fail-closed).
 APP_ENV = str(os.getenv("APP_ENV") or configured_secrets.get("APP_ENV") or "").strip().lower()
+AUTH_MODE = str(os.getenv("AUTH_MODE") or configured_secrets.get("AUTH_MODE") or "password").strip().lower()
 DEMO_MODE = demo_enabled(configured_secrets, APP_ENV)
-try:
-    users = load_users(configured_secrets, environment=APP_ENV)
-except (RuntimeError, ValueError) as exc:
-    st.error(f"Configuration d'authentification invalide : {exc}")
-    st.stop()
-with st.sidebar:
-    st.header("🔐 Connexion")
-    if st.session_state.get("role"):
-        st.success(f"Connecté : {st.session_state['username']} ({st.session_state['role']})")
-        if st.button("Se déconnecter"):
-            audit("Déconnexion")
-            purge_session(st.session_state)
-            st.rerun()
+
+if AUTH_MODE == "oidc":
+    from oidc_auth import resolve_oidc_identity
+    users = {}
+    OIDC_PROVIDER = str(os.getenv("OIDC_PROVIDER") or configured_secrets.get("OIDC_PROVIDER") or "microsoft").strip()
+    try:
+        _claims = dict(st.user)
+        _claims["is_logged_in"] = bool(getattr(st.user, "is_logged_in", False))
+    except Exception:
+        _claims = {"is_logged_in": False}
+    _oidc_username, _oidc_role, _oidc_error = resolve_oidc_identity(_claims, configured_secrets, os.environ)
+    if _oidc_role:
+        st.session_state["username"] = _oidc_username
+        st.session_state["role"] = _oidc_role
+        st.session_state.setdefault("login_at", time.time())
+        st.session_state["last_activity"] = time.time()
     else:
-        username = st.text_input("Identifiant")
-        password = st.text_input("Mot de passe", type="password")
-        if st.button("Se connecter", width="stretch"):
-            _attempts = attempt_state(username, time.time())
-            if is_locked(_attempts, time.time()):
-                st.error("Trop de tentatives : connexion verrouillée 5 minutes.")
-            else:
-                role = authenticate(users, username, password)
-                record_attempt(username, bool(role), time.time())
-                entries = log_action(st.session_state.setdefault("audit", []),
-                           username.strip().lower(), role or "-",
-                           "Connexion réussie" if role else "Échec de connexion")
-                try:
-                    insert_audit(supabase_config(configured_secrets), entries[-1])
-                except Exception:  # base facultative, connexion locale inchangée
-                    entries[-1]["detail"] = "base injoignable"
-                if role:
-                    st.session_state["role"] = role
-                    st.session_state["username"] = username.strip().lower()
-                    st.session_state["last_activity"] = time.time()
-                    st.session_state["login_at"] = time.time()
-                    st.rerun()
+        purge_session(st.session_state)
+    with st.sidebar:
+        st.header("🔐 Connexion sécurisée")
+        if _oidc_role:
+            st.success(f"Connecté via {OIDC_PROVIDER} · rôle {_oidc_role}")
+            if st.button("Se déconnecter"):
+                purge_session(st.session_state)
+                st.logout()
+        elif _claims.get("is_logged_in"):
+            st.error(_oidc_error or "Accès refusé.")
+            if st.button("Changer de compte"):
+                st.logout()
+        else:
+            st.info("Authentification via le fournisseur d'identité de votre entreprise.")
+            if st.button("Se connecter avec le compte professionnel", width="stretch"):
+                st.login(OIDC_PROVIDER)
+    if not _oidc_role:
+        st.info("Connectez-vous avec un compte professionnel autorisé.")
+        st.stop()
+elif AUTH_MODE == "password":
+    try:
+        users = load_users(configured_secrets, environment=APP_ENV)
+    except (RuntimeError, ValueError) as exc:
+        st.error(f"Configuration d'authentification invalide : {exc}")
+        st.stop()
+    with st.sidebar:
+        st.header("🔐 Connexion")
+        if st.session_state.get("role"):
+            st.success(f"Connecté : {st.session_state['username']} ({st.session_state['role']})")
+            if st.button("Se déconnecter"):
+                audit("Déconnexion")
+                purge_session(st.session_state)
+                st.rerun()
+        else:
+            username = st.text_input("Identifiant")
+            password = st.text_input("Mot de passe", type="password")
+            if st.button("Se connecter", width="stretch"):
+                _attempts = attempt_state(username, time.time())
+                if is_locked(_attempts, time.time()):
+                    st.error("Trop de tentatives : connexion verrouillée 5 minutes.")
                 else:
-                    st.error("Identifiants incorrects.")
-        if DEMO_MODE and not configured_secrets.get("users"):
-            st.warning("⚠️ Mode démonstration explicitement activé : comptes publics "
-                       "admin / admin-demo, user / user-demo, viewer / viewer-demo. "
-                       "Données fictives uniquement, ne jamais importer de données réelles.")
+                    role = authenticate(users, username, password)
+                    record_attempt(username, bool(role), time.time())
+                    entries = log_action(st.session_state.setdefault("audit", []),
+                               username.strip().lower(), role or "-",
+                               "Connexion réussie" if role else "Échec de connexion")
+                    try:
+                        insert_audit(supabase_config(configured_secrets), entries[-1])
+                    except Exception:
+                        entries[-1]["detail"] = "base injoignable"
+                    if role:
+                        st.session_state["role"] = role
+                        st.session_state["username"] = username.strip().lower()
+                        st.session_state["last_activity"] = time.time()
+                        st.session_state["login_at"] = time.time()
+                        st.rerun()
+                    else:
+                        st.error("Identifiants incorrects.")
+            if DEMO_MODE and not configured_secrets.get("users"):
+                st.warning("Mode démonstration explicitement activé : données fictives uniquement.")
+else:
+    st.error("AUTH_MODE invalide : utiliser password ou oidc. Accès refusé.")
+    st.stop()
+
 role = st.session_state.get("role")
-if role and not validate_session(users, st.session_state.get("username"), role):
-    purge_session(st.session_state)
-    role = None
-    st.warning("Session invalidée : compte ou rôle modifié, reconnectez-vous.")
-elif role and session_expired(st.session_state.get("last_activity", 0), time.time(),
-                              st.session_state.get("login_at")):
-    purge_session(st.session_state)
-    role = None
-    st.warning("Session expirée après 30 minutes d'inactivité, reconnectez-vous.")
-elif role:
+if AUTH_MODE == "oidc":
+    if not _oidc_role or role != _oidc_role or st.session_state.get("username") != _oidc_username:
+        purge_session(st.session_state)
+        role = None
+    elif session_expired(st.session_state.get("last_activity", 0), time.time(), st.session_state.get("login_at")):
+        purge_session(st.session_state)
+        role = None
+        st.warning("Session applicative expirée, reconnectez-vous.")
+else:
+    if role and not validate_session(users, st.session_state.get("username"), role):
+        purge_session(st.session_state)
+        role = None
+        st.warning("Session invalidée : compte ou rôle modifié, reconnectez-vous.")
+    elif role and session_expired(st.session_state.get("last_activity", 0), time.time(), st.session_state.get("login_at")):
+        purge_session(st.session_state)
+        role = None
+        st.warning("Session expirée après 30 minutes d'inactivité, reconnectez-vous.")
+if role:
     st.session_state["last_activity"] = time.time()
 if not role:
     st.info("🔐 Connectez-vous depuis le panneau latéral pour accéder au tableau de bord.")
     st.stop()
 if not can(role, "export"):
-    # Le bouton de téléchargement intégré aux tableaux contournerait la
-    # permission export : barre d'outils des tableaux masquée hors admin.
-    st.markdown("<style>[data-testid='stElementToolbar']{display:none!important}</style>",
-                unsafe_allow_html=True)
-_display_name = {"admin": "Admin", "user": "Utilisateur", "viewer": "Lecteur"}.get(
-    st.session_state.get("username", ""), st.session_state.get("username", "").title())
-st.markdown(f"### 👋 Bienvenue, {html.escape(_display_name)} <span style='color:#A7A9C2;font-size:.95rem'>· rôle {role}</span>",
-            unsafe_allow_html=True)
+    st.markdown("<style>[data-testid='stElementToolbar']{display:none!important}</style>", unsafe_allow_html=True)
+_display_name = st.session_state.get("username", "").title()
+st.markdown(f"### 👋 Bienvenue, {html.escape(_display_name)} <span style='color:#A7A9C2;font-size:.95rem'>· rôle {role}</span>", unsafe_allow_html=True)
 
 # Paramètres restaurés (solde d'ouverture, prévisions) : appliqués avant
 # la création des widgets, Streamlit interdisant de modifier l'état
