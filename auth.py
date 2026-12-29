@@ -134,6 +134,10 @@ def authenticate(users: dict, username: str, password: str) -> str | None:
     if not isinstance(username, str) or not isinstance(password, str):
         return None
     record = users.get(username.strip().lower())
+    # Compte désactivé par un admin : connexion refusée, même mot de passe juste.
+    if record and record.get("disabled"):
+        verify_password(password, DEMO_USERS["viewer"]["password_hash"])
+        return None
     if not record:
         # Coût PBKDF2 comparable pour limiter les différences temporelles évidentes.
         verify_password(password, DEMO_USERS["viewer"]["password_hash"])
@@ -232,7 +236,8 @@ def validate_session(users: dict, username, role) -> bool:
     if not isinstance(username, str) or not role:
         return False
     record = users.get(username.strip().lower())
-    return bool(record) and record.get("role") == role
+    # Session invalide si le compte a été désactivé entre-temps.
+    return bool(record) and not record.get("disabled") and record.get("role") == role
 
 
 # --- Journal d'audit : historique des actions par utilisateur ---

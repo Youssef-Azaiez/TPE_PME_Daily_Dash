@@ -31,20 +31,36 @@ def _run_role(monkeypatch, username, password):
     return at
 
 
+def _collect(at):
+    """Parcourt la navigation regroupée et collecte boutons/métriques/texte."""
+    labels, metrics, texts = [], [], []
+    groups = list(at.segmented_control[0].options) if at.segmented_control else [None]
+    for group in groups:
+        if group:
+            at.segmented_control[0].set_value(group).run()
+            assert not at.exception
+        labels += [d.label for d in at.download_button]
+        metrics += [(m.label, m.value) for m in at.metric]
+        texts.append(" ".join(str(getattr(e, "value", "")) for e in at.markdown))
+    return labels, metrics, " ".join(texts)
+
+
 def test_user_sans_export_ni_masse_salariale(monkeypatch):
     at = _run_role(monkeypatch, "user", "user-demo")
-    labels = [d.label for d in at.download_button]
+    # Navigation regroupée : aucun groupe Admin pour un user.
+    assert "⚙️ Admin" not in at.segmented_control[0].options
+    labels, metrics, texte = _collect(at)
     assert not any(any(x in label for x in EXPORT_LABELS) for label in labels)
     # Les relances restent une fonction user documentée (impayes).
     assert any("lettre" in label for label in labels)
-    masse = [m.value for m in at.metric if "Masse salariale estimée" in m.label]
-    assert masse == ["Non renseigné"]
-    texte = " ".join(str(getattr(e, "value", "")) for e in at.markdown)
+    masse = [value for label, value in metrics if "Masse salariale estimée" in label]
+    assert masse and set(masse) == {"Non renseigné"}
     assert "Prochaine paie" not in texte
 
 
 def test_viewer_consultation_sans_prevision_ni_salaries(monkeypatch):
     at = _run_role(monkeypatch, "viewer", "viewer-demo")
+    assert "⚙️ Admin" not in at.segmented_control[0].options
     assert at.download_button == []
     projete = [m.value for m in at.metric if "Projeté 13" in m.label]
     assert projete == ["—"]
@@ -56,10 +72,11 @@ def test_viewer_consultation_sans_prevision_ni_salaries(monkeypatch):
 
 def test_admin_conserve_exports_et_salaries(monkeypatch):
     at = _run_role(monkeypatch, "admin", "admin-demo")
-    labels = [d.label for d in at.download_button]
+    assert "⚙️ Admin" in at.segmented_control[0].options
+    labels, metrics, _texte = _collect(at)
     for attendu in EXPORT_LABELS:
         assert any(attendu in label for label in labels), attendu
-    masse = [m.value for m in at.metric if "Masse salariale estimée" in m.label]
+    masse = [value for label, value in metrics if "Masse salariale estimée" in label]
     assert masse and masse[0] != "Non renseigné"
 
 

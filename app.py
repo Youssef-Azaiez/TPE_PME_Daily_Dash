@@ -3,6 +3,7 @@
 Importez un export bancaire Excel ou CSV, ou lancez la démonstration
 avec des données entièrement fictives.
 """
+import hashlib
 import html
 import io
 import os
@@ -26,6 +27,16 @@ from backup import (build_backup, frame_to_records, is_encrypted_backup,
                     read_backup, restore_datasets)
 from dashboard import executive_dashboard, filter_notice, notifications
 from formatting import fmt_eur, format_frame, widget_key
+# Alignement feuilles/colonnes (proposition auto + validation utilisateur).
+from import_mapping import (ZONES as IMPORT_ZONES, apply_mapping, diagnostic_message,
+                            mapping_diagnostic, propose_column_mapping,
+                            propose_workbook_mapping, read_sheets,
+                            template_csv_bytes, template_workbook_bytes)
+# Back-end Admin : utilisateurs, paramètres, santé, licence honnête.
+from admin import (DEFAULT_SETTINGS, LICENCE_PLACEHOLDER, ROLE_LABELS, create_user,
+                   export_admin_config, import_admin_config, public_users,
+                   reset_user_password, set_user_disabled, set_user_role,
+                   system_health, validate_settings)
 # Module facturation électronique (données fictives, aucune transmission).
 from facturation_electronique import (DEMO_FACTURES_ELECTRONIQUES, ECHEANCE_PME,
                                       STATUTS, jours_avant_echeance, resume_par_statut)
@@ -64,23 +75,41 @@ st.markdown("""<div style="display:flex;align-items:center;gap:16px;margin:4px 0
 <div><div style="font-size:1.9rem;font-weight:900;letter-spacing:-.02em;line-height:1.05">TPE PME <span style="background:linear-gradient(90deg,#7C5CFF,#00D4A6);-webkit-background-clip:text;background-clip:text;color:transparent">Daily Dash</span></div>
 <div style="color:#A7A9C2;font-weight:600">Trésorerie · Chantiers · Équipes · Échéances</div></div></div>""", unsafe_allow_html=True)
 st.markdown("""<style>
-:root { --card-radius: 20px; }
+/* Design Daily Dash 2026 : sombre type Revolut/Sweatcoin, cartes
+   arrondies dégradées, navigation pilule, gros chiffres jamais tronqués. */
+:root { --card-radius: 22px; --dd-violet:#7C5CFF; --dd-mint:#00D4A6; }
+.stApp { background: radial-gradient(1200px 600px at 80% -10%, rgba(124,92,255,.22), transparent 60%),
+  radial-gradient(900px 500px at -10% 10%, rgba(0,212,166,.14), transparent 55%), #0B0B12; }
 [data-testid="stMetric"] {
-  background: linear-gradient(135deg, #1B1B2E 0%, #23233F 55%, #2E2456 100%);
-  border: 1px solid rgba(255,255,255,.08); border-radius: var(--card-radius);
-  padding: 16px 18px; box-shadow: 0 10px 30px rgba(0,0,0,.35);
+  background: linear-gradient(135deg, #1E1E33 0%, #23233F 55%, #2E2456 100%);
+  border: 1px solid rgba(255,255,255,.10); border-radius: var(--card-radius);
+  padding: 18px 20px; box-shadow: 0 12px 32px rgba(0,0,0,.38); min-width: 0;
 }
-[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; font-size: 1.45rem; font-weight: 800; color: #FFFFFF; white-space: normal; overflow: visible; }
-[data-testid="stMetricLabel"] p { color: #A7A9C2; font-weight: 600; letter-spacing: .02em; white-space: normal; overflow: visible; }
-[data-testid="stMetricDelta"] { font-weight: 700; }
-[data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; border-radius: 16px; overflow: hidden; border: 1px solid rgba(255,255,255,.08); }
-[data-testid="stTabs"] [role="tab"] { border-radius: 999px; padding: 6px 14px; font-weight: 700; }
-[data-testid="stTabs"] [aria-selected="true"] { background: linear-gradient(90deg, #7C5CFF, #00D4A6); color: #0B0B12 !important; }
-.stButton button, .stDownloadButton button { border-radius: 999px; font-weight: 800; border: none;
-  background: linear-gradient(90deg, #7C5CFF, #00D4A6); color: #0B0B12; }
-[data-testid="stSidebar"] { background: linear-gradient(180deg, #12121E, #0B0B12); }
-h1 { font-weight: 900; letter-spacing: -.02em; }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+[data-testid="stMetricLabel"] p { color:#C9CBE0; font-weight:700; letter-spacing:.02em;
+  white-space:normal; overflow:visible; }
+[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums;
+  font-size: clamp(1.15rem, 2.4vw, 1.9rem); font-weight: 850; color:#FFFFFF;
+  white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height:1.15; }
+[data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; border-radius:18px;
+  overflow:hidden; border:1px solid rgba(255,255,255,.10); }
+/* Navigation principale en pilules, état actif dégradé bien visible. */
+[data-testid="stSegmentedControl"] { background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.10);
+  border-radius:999px; padding:6px; overflow-x:auto; }
+[data-testid="stSegmentedControl"] button { border-radius:999px !important; font-weight:750;
+  white-space:nowrap; color:#E8E9F5; }
+[data-testid="stSegmentedControl"] button[aria-checked="true"],
+[data-testid="stSegmentedControl"] button[data-selected="true"] {
+  background:linear-gradient(90deg,var(--dd-violet),var(--dd-mint)) !important; color:#0B0B12 !important; }
+[data-testid="stTabs"] [role="tab"] { border-radius:999px; padding:7px 15px; font-weight:750; }
+[data-testid="stTabs"] [aria-selected="true"] { background:linear-gradient(90deg,var(--dd-violet),var(--dd-mint)); color:#0B0B12 !important; }
+.stButton button, .stDownloadButton button { border-radius:999px; font-weight:800; border:none;
+  background:linear-gradient(90deg,var(--dd-violet),var(--dd-mint)); color:#0B0B12; }
+.stButton button:disabled { background:rgba(255,255,255,.14); color:#9A9CB5; }
+[data-testid="stSidebar"] { background:linear-gradient(180deg,#14142A,#0B0B12); }
+h1 { font-weight:900; letter-spacing:-.02em; }
+@media (max-width: 700px) { [data-testid="stMetric"] { padding:14px; }
+  [data-testid="stSegmentedControl"] { border-radius:22px; } }
+@media (prefers-reduced-motion: reduce) { * { transition:none !important; animation:none !important; } }
 </style>""", unsafe_allow_html=True)
 
 
@@ -133,6 +162,10 @@ APP_ENV = str(os.getenv("APP_ENV") or configured_secrets.get("APP_ENV") or "").s
 DEMO_MODE = demo_enabled(configured_secrets, APP_ENV)
 try:
     users = load_users(configured_secrets, environment=APP_ENV)
+    # Comptes créés/modifiés dans l'Admin (session) : ils priment sur la
+    # configuration de démarrage, sans jamais écrire de secret en clair.
+    if st.session_state.get("admin_users"):
+        users = {**users, **st.session_state["admin_users"]}
 except (RuntimeError, ValueError) as exc:
     st.error(f"Configuration d'authentification invalide : {exc}")
     st.stop()
@@ -212,6 +245,32 @@ with st.sidebar:
     read_only = not can(role, "import")
     if read_only:
         st.caption("Rôle lecture seule : les imports sont réservés aux rôles admin et user, la démonstration reste consultable.")
+    # Bouton Admin : ramène au back-end / paramètres (admin uniquement).
+    if can(role, "admin"):
+        if st.button("⚙️ Admin / Paramètres", width="stretch"):
+            st.session_state["nav_group"] = "⚙️ Admin"
+            st.rerun()
+    # Classeur unique multi-feuilles : alignement proposé, puis vérifié
+    # et corrigé par l'utilisateur avant tout import (étape obligatoire).
+    workbook_file = None if read_only else st.file_uploader(
+        "📗 Classeur unique multi-feuilles (transactions, factures, chantiers…)",
+        type=["xlsx", "csv"], max_upload_size=10, key="workbook_upload",
+        help="Les feuilles et colonnes sont alignées automatiquement, "
+             "puis vous vérifiez et corrigez avant l'import.")
+    # Modèles téléchargeables par zone, en-têtes attendus + exemple.
+    with st.expander("⬇️ Modèles d'import (alignement)"):
+        # Modèles réservés aux rôles qui importent (viewer : aucun export).
+        if read_only:
+            st.caption("Modèles réservés aux rôles admin et user.")
+        else:
+            st.download_button("Classeur modèle complet (toutes les zones)",
+                               template_workbook_bytes(), "daily-dash-modeles.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               key="tpl_all")
+            for _zone, _spec in IMPORT_ZONES.items():
+                st.download_button(f"Modèle {_spec['label']} (CSV)",
+                                   template_csv_bytes(_zone), f"modele-{_zone}.csv",
+                                   "text/csv", key=f"tpl_{_zone}")
     uploaded = None if read_only else st.file_uploader("Export(s) bancaire(s) (.xlsx, .csv)", type=["xlsx", "csv"], accept_multiple_files=True, max_upload_size=10)
     invoices_file = None if read_only else st.file_uploader("Factures clients (optionnel, XLSX/CSV)",
                                      type=["xlsx", "csv"], max_upload_size=10)
@@ -286,6 +345,181 @@ def export_csv_download(label, frame, filename, key):
                        filename, "text/csv", key=key)
 
 
+
+# --- Alignement import : proposition automatique, vérification obligatoire ---
+# Aucun import des zones principales sans validation explicite du mapping
+# par l'utilisateur : il vérifie feuille par feuille, corrige colonne par
+# colonne, voit l'aperçu et le diagnostic, puis valide. Annulation possible.
+def _file_signature(files) -> str:
+    """Empreinte des fichiers en attente : tout changement revalide."""
+    digest = hashlib.sha256()
+    for file in files:
+        digest.update(str(file.name).encode())
+        digest.update(file.getvalue())
+    return digest.hexdigest()
+
+
+def _pending_import_sources():
+    """Sources en attente d'alignement : classeur unique + fichiers par zone."""
+    sources, files = [], []
+    if workbook_file is not None:
+        files.append(workbook_file)
+        sources.append({"id": "classeur", "label": f"Classeur {workbook_file.name}",
+                        "file": workbook_file, "zone_hint": None})
+    singles = ((uploaded or [], "transactions"), ([invoices_file] if invoices_file else [], "factures_clients"),
+               ([employees_file] if employees_file else [], "salaries"),
+               ([clients_file] if clients_file else [], "clients"),
+               ([suppliers_file] if suppliers_file else [], "fournisseurs"),
+               ([chantiers_file] if chantiers_file else [], "chantiers"))
+    for group, zone in singles:
+        for index, file in enumerate(group):
+            files.append(file)
+            sources.append({"id": f"{zone}-{index}-{file.name}",
+                            "label": f"{IMPORT_ZONES[zone]['label']} — {file.name}",
+                            "file": file, "zone_hint": zone})
+    return sources, files
+
+
+def _read_source_sheets(source):
+    """Lit les feuilles d'une source après contrôles de sécurité habituels."""
+    file = source["file"]
+    require(role, "import")
+    if source["zone_hint"] == "salaries":
+        require(role, "salaries")
+    if source["zone_hint"] == "chantiers":
+        require(role, "prevision")
+    data = file.getvalue()
+    suffix = validate_upload(file.name, len(data), data[:512])
+    if suffix == "xlsx":
+        validate_xlsx_archive(data)
+    sheets = read_sheets(data, file.name)
+    for frame in sheets.values():
+        validate_table_shape(len(frame), len(frame.columns))
+    return sheets
+
+
+def _render_mapping_validation(sources, signature):
+    """Écran obligatoire : vérifier/corriger l'alignement, puis valider."""
+    st.header("🧩 Vérifiez l'alignement avant import")
+    st.info("Étape obligatoire, comme dans Graneet : l'alignement feuilles → zones "
+            "et colonnes → champs est **proposé automatiquement**. Vérifiez chaque "
+            "zone, corrigez les colonnes si besoin, puis validez. "
+            "**Rien n'est importé avant votre validation.**")
+    memorized = (st.session_state.get("admin_settings") or {}).get("mapping_memorise") or {}
+    choices, blocked = [], []
+    for source in sources:
+        try:
+            sheets = _read_source_sheets(source)
+        except Exception as exc:  # noqa: BLE001 - diagnostic affiché, pas de crash
+            st.error(safe_error_message(f"Lecture {source['label']}", exc))
+            blocked.append(source["label"])
+            continue
+        proposal = propose_workbook_mapping(sheets)
+        if source["zone_hint"] and source["zone_hint"] not in proposal["zones"]:
+            sheet = next(iter(sheets))
+            mapping = propose_column_mapping(sheets[sheet], source["zone_hint"])
+            proposal["zones"][source["zone_hint"]] = {
+                "sheet": sheet, "mapping": mapping, "rows": len(sheets[sheet]),
+                "diagnostic": mapping_diagnostic(sheets[sheet], source["zone_hint"], mapping)}
+        if proposal["ignored_sheets"]:
+            st.caption(f"{source['label']} : feuille(s) d'aide ignorée(s) : "
+                       f"{', '.join(proposal['ignored_sheets'])}")
+        if proposal["unassigned_sheets"]:
+            st.warning(f"{source['label']} : feuille(s) non reconnue(s), à attribuer "
+                       f"manuellement ci-dessous : {', '.join(proposal['unassigned_sheets'])}")
+        st.subheader(source["label"])
+        for zone, spec in IMPORT_ZONES.items():
+            if zone == "salaries" and not can(role, "salaries"):
+                continue
+            proposed = proposal["zones"].get(zone)
+            default_on = proposed is not None
+            with st.expander(f"{'✅' if default_on else '➕'} {spec['label']}"
+                             + (f" — feuille « {proposed['sheet']} », {proposed['rows']} ligne(s)"
+                                if proposed else " — aucune feuille proposée"),
+                             expanded=default_on):
+                enabled = st.checkbox(f"Importer la zone {spec['label']}",
+                                      value=default_on, key=f"map_on_{source['id']}_{zone}")
+                if not enabled:
+                    continue
+                sheet_names = list(sheets)
+                sheet = st.selectbox(
+                    "Feuille source", sheet_names,
+                    index=sheet_names.index(proposed["sheet"]) if proposed else 0,
+                    key=f"map_sheet_{source['id']}_{zone}")
+                frame = sheets[sheet]
+                auto = propose_column_mapping(frame, zone)
+                saved = (memorized.get(zone) or {})
+                mapping = {}
+                for field, field_spec in spec["fields"].items():
+                    options = ["— Ne pas importer —"] + [str(c) for c in frame.columns]
+                    preferred = saved.get(field) if saved.get(field) in options else auto.get(field)
+                    index = options.index(preferred) if preferred in options else 0
+                    chosen = st.selectbox(
+                        f"{field_spec['label']}{' *' if field_spec['required'] else ''}",
+                        options, index=index,
+                        key=f"map_col_{source['id']}_{zone}_{field}_{sheet}")
+                    mapping[field] = None if chosen == options[0] else chosen
+                diag = mapping_diagnostic(frame, zone, mapping)
+                if diag["ready"]:
+                    st.success(diagnostic_message(frame, zone, mapping))
+                else:
+                    st.error(diagnostic_message(frame, zone, mapping))
+                    blocked.append(f"{spec['label']} ({source['label']})")
+                if diag["unmapped_columns"]:
+                    st.caption("Colonnes non utilisées : " + ", ".join(diag["unmapped_columns"]))
+                st.caption("Aperçu des premières lignes de la feuille :")
+                st.dataframe(frame.head(5), width="stretch", hide_index=True)
+                choices.append({"source_id": source["id"], "zone": zone,
+                                "sheet": sheet, "mapping": mapping})
+    confirmed = st.checkbox("Je vérifie cet alignement et je confirme l'import des zones cochées",
+                            key="map_confirm")
+    col_ok, col_cancel = st.columns(2)
+    with col_ok:
+        if st.button("✅ Valider l'alignement et importer", width="stretch",
+                     disabled=bool(blocked) or not choices or not confirmed):
+            st.session_state["validated_mapping"] = {"signature": signature, "choices": choices}
+            settings = dict(st.session_state.get("admin_settings") or DEFAULT_SETTINGS)
+            settings["mapping_memorise"] = {c["zone"]: c["mapping"] for c in choices}
+            st.session_state["admin_settings"] = validate_settings(settings)
+            audit("Validation alignement import",
+                  ", ".join(sorted({IMPORT_ZONES[c['zone']]['label'] for c in choices})))
+            st.rerun()
+    with col_cancel:
+        if st.button("Annuler cet import", width="stretch"):
+            st.session_state["ignored_mapping_signature"] = signature
+            st.rerun()
+    if blocked:
+        st.caption("Import bloqué tant que ces zones sont incomplètes : " + ", ".join(blocked)
+                   + ". Corrigez les colonnes ou décochez la zone.")
+    st.stop()
+
+
+# --- Collecte des sources, garde de validation, cadres alignés validés ---
+_mapped_frames = {}
+_sources, _source_files = _pending_import_sources()
+if _sources:
+    _signature = _file_signature(_source_files)
+    _validated = st.session_state.get("validated_mapping") or {}
+    if _validated.get("signature") != _signature:
+        if st.session_state.get("ignored_mapping_signature") != _signature:
+            _render_mapping_validation(_sources, _signature)
+    else:
+        _by_id = {source["id"]: source for source in _sources}
+        for choice in _validated.get("choices", []):
+            source = _by_id.get(choice["source_id"])
+            if source is None:
+                continue
+            try:
+                sheets = _read_source_sheets(source)
+                aligned = apply_mapping(sheets[choice["sheet"]], choice["zone"], choice["mapping"])
+                _mapped_frames.setdefault(choice["zone"], []).append(aligned)
+            except Exception as exc:  # noqa: BLE001
+                st.error(safe_error_message(f"Alignement {IMPORT_ZONES[choice['zone']]['label']}", exc))
+        if _mapped_frames:
+            st.success("Alignement validé : " + ", ".join(
+                f"{IMPORT_ZONES[z]['label']} ({sum(len(f) for f in frames)} ligne(s))"
+                for z, frames in _mapped_frames.items()))
+
 df = None
 invoices = None
 employees = None
@@ -294,7 +528,15 @@ clients = None
 suppliers = None
 chantier_costs = None
 btp_data = {m: None for m in ('achats','cautions','documents','sous_traitants','echeances','validations')}
-if uploaded:
+if _mapped_frames.get("transactions"):
+    # Transactions alignées et validées par l'utilisateur.
+    try:
+        _tx_frames = {f"Compte {i + 1}": frame for i, frame in enumerate(_mapped_frames["transactions"])}
+        df = merge_accounts(_tx_frames, rules) if len(_tx_frames) > 1 else preprocess(_mapped_frames["transactions"][0], rules)
+        audit("Import bancaire aligné", f"{len(df)} ligne(s)")
+    except Exception as e:  # noqa: BLE001
+        st.error(safe_error_message("Import bancaire", e))
+elif uploaded and not _sources:
     try:
         frames = {}
         for index, file in enumerate(uploaded, start=1):
@@ -317,7 +559,7 @@ if uploaded:
             st.info(f"{len(frames)} comptes consolidés : {', '.join(frames)}")
     except Exception as e:  # noqa: BLE001
         st.error(safe_error_message("Import bancaire", e))
-elif demo or st.session_state.get("demo"):
+elif (demo or st.session_state.get("demo")) and not _mapped_frames:
     if not st.session_state.get("demo"):
         audit("Lancement de la démonstration")
     st.session_state["demo"] = True
@@ -325,21 +567,31 @@ elif demo or st.session_state.get("demo"):
         frame.copy() for frame in _demo_datasets())
     st.info("Démonstration avec des données 100 % fictives, générées pour l'exemple.")
 
-if employees_file is not None:
+if _mapped_frames.get("salaries"):
+    try:
+        employees = preprocess_employees(_mapped_frames["salaries"][0].astype(str))
+        audit("Import fiches salariés aligné", f"{len(employees)} ligne(s)")
+    except Exception as e:  # noqa: BLE001
+        st.error(safe_error_message("Import salariés", e))
+elif employees_file is not None and not _sources:
     try:
         employees = preprocess_employees(read_table(employees_file, "salaries").astype(str))
         audit("Import fiches salariés", employees_file.name)
     except Exception as e:  # noqa: BLE001
         st.error(safe_error_message("Import salariés", e))
 
-if clients_file is not None:
+if _mapped_frames.get("clients"):
+    clients = _mapped_frames["clients"][0]
+elif clients_file is not None and not _sources:
     try:
         clients = read_table(clients_file)
         audit("Import répertoire clients", f"{len(clients)} ligne(s)")
     except Exception as e:  # noqa: BLE001
         st.error(safe_error_message("Import clients", e))
 
-if suppliers_file is not None:
+if _mapped_frames.get("fournisseurs"):
+    suppliers = _mapped_frames["fournisseurs"][0]
+elif suppliers_file is not None and not _sources:
     try:
         suppliers = read_table(suppliers_file)
         audit("Import répertoire fournisseurs", f"{len(suppliers)} ligne(s)")
@@ -360,7 +612,14 @@ if suppliers is not None:
         st.error(f"Répertoire fournisseurs invalide : {e}")
         suppliers = None
 
-if chantiers_file is not None:
+if _mapped_frames.get("chantiers"):
+    try:
+        chantiers = preprocess_chantiers(_mapped_frames["chantiers"][0])
+        audit("Import chantiers aligné", f"{len(chantiers)} ligne(s)")
+    except Exception as e:  # noqa: BLE001
+        st.error(safe_error_message("Import chantiers", e))
+        chantiers = None
+elif chantiers_file is not None and not _sources:
     try:
         chantiers = preprocess_chantiers(read_table(chantiers_file, "prevision"))
         audit("Import chantiers", f"{chantiers_file.name} · {len(chantiers)} ligne(s)")
@@ -381,12 +640,25 @@ if chantier_costs_file is not None:
         st.error(safe_error_message("Import coûts chantiers", e))
         chantier_costs = None
 
-if invoices_file is not None:
+if _mapped_frames.get("factures_clients"):
+    try:
+        invoices = preprocess_invoices(_mapped_frames["factures_clients"][0])
+        audit("Import factures clients aligné", f"{len(invoices)} ligne(s)")
+    except Exception as e:  # noqa: BLE001
+        st.error(safe_error_message("Import factures", e))
+elif invoices_file is not None and not _sources:
     try:
         invoices = preprocess_invoices(read_table(invoices_file))
         audit("Import factures clients", invoices_file.name)
     except Exception as e:  # noqa: BLE001
         st.error(safe_error_message("Import factures", e))
+
+if _mapped_frames.get("factures_fournisseurs"):
+    try:
+        btp_data["achats"] = normalize_btp(_mapped_frames["factures_fournisseurs"][0], "achats")
+        audit("Import factures fournisseurs aligné", f"{len(btp_data['achats'])} ligne(s)")
+    except Exception as e:  # noqa: BLE001
+        st.error(safe_error_message("Import factures fournisseurs", e))
 
 for _mod, _file in btp_files.items():
     if _file is not None:
@@ -513,7 +785,7 @@ if df is not None and can(role, "backup"):
 
 # --- Données restaurées : priorité sur la session, sauf nouvel import explicite ---
 _restored = st.session_state.get("restored_datasets")
-_explicit_import = bool(uploaded or invoices_file is not None or employees_file is not None
+_explicit_import = bool(_mapped_frames or workbook_file is not None or uploaded or invoices_file is not None or employees_file is not None
                         or clients_file is not None or suppliers_file is not None
                         or chantiers_file is not None or chantier_costs_file is not None
                         or any(f is not None for f in btp_files.values()))
@@ -570,6 +842,185 @@ if df is None and can(role, "restore"):
             except ValueError as exc:
                 st.error(str(exc))
 
+
+# --- Back-end Admin / Paramètres : chaque bouton agit ou dit pourquoi ---
+def render_admin():
+    """Dashboard Admin complet, réservé au rôle admin (garde métier incluse)."""
+    require(role, "admin")
+    st.subheader("⚙️ Admin / Paramètres")
+    st.caption("Back-end de la solution : utilisateurs, entreprise, alertes, relances, "
+               "imports, sauvegarde, audit, santé et licence. "
+               "Persistance honnête : l'état vit dans cette session et s'exporte en JSON ; "
+               "sans base configurée, rien n'est promis comme permanent côté serveur.")
+    settings = validate_settings(st.session_state.get("admin_settings") or DEFAULT_SETTINGS)
+
+    # --- Utilisateurs et niveaux d'accès viewer / user / admin ---
+    st.markdown("#### 👥 Utilisateurs et niveaux d'accès")
+    st.dataframe(pd.DataFrame(public_users(users)), width="stretch", hide_index=True)
+    st.caption("Viewer : consultation seule. User : travail quotidien. "
+               "Admin : tout, dont cette page. Viewer et user ne voient pas l'Admin.")
+    with st.form("admin_create_user"):
+        new_name = st.text_input("Nouvel identifiant")
+        new_role = st.selectbox("Niveau d'accès", list(ROLE_LABELS),
+                                format_func=lambda r: ROLE_LABELS[r])
+        new_password = st.text_input("Mot de passe initial (10 caractères minimum)", type="password")
+        if st.form_submit_button("Créer l'utilisateur"):
+            try:
+                st.session_state["admin_users"] = create_user(users, role, new_name, new_password, new_role)
+                audit("Création utilisateur", f"{new_name} ({new_role})")
+                st.success(f"Utilisateur « {new_name} » créé au niveau {new_role}.")
+                st.rerun()
+            except (ValueError, PermissionError) as exc:
+                st.error(str(exc))
+    target = st.selectbox("Utilisateur à gérer", sorted(users), key="admin_target_user")
+    col_role, col_disable, col_reset = st.columns(3)
+    with col_role:
+        chosen_role = st.selectbox("Nouveau niveau", list(ROLE_LABELS),
+                                   index=list(ROLE_LABELS).index(users[target].get("role", "viewer")),
+                                   format_func=lambda r: ROLE_LABELS[r], key="admin_new_role")
+        if st.button("Changer le niveau", width="stretch"):
+            try:
+                st.session_state["admin_users"] = set_user_role(users, role, target, chosen_role)
+                audit("Changement niveau utilisateur", f"{target} -> {chosen_role}")
+                st.rerun()
+            except (ValueError, PermissionError) as exc:
+                st.error(str(exc))
+    with col_disable:
+        is_disabled = bool(users[target].get("disabled"))
+        if st.button("Réactiver le compte" if is_disabled else "Désactiver le compte", width="stretch"):
+            try:
+                st.session_state["admin_users"] = set_user_disabled(users, role, target, not is_disabled)
+                audit("Réactivation utilisateur" if is_disabled else "Désactivation utilisateur", target)
+                st.rerun()
+            except (ValueError, PermissionError) as exc:
+                st.error(str(exc))
+    with col_reset:
+        reset_password = st.text_input("Nouveau mot de passe (10 caractères minimum)",
+                                       type="password", key="admin_reset_password")
+        if st.button("Réinitialiser le mot de passe", width="stretch"):
+            try:
+                st.session_state["admin_users"] = reset_user_password(users, role, target, reset_password)
+                audit("Réinitialisation mot de passe", target)
+                st.success("Mot de passe réinitialisé (hashé, jamais affiché).")
+                st.rerun()
+            except (ValueError, PermissionError) as exc:
+                st.error(str(exc))
+
+    # --- Paramètres entreprise, seuils d'alerte et modèle de relance ---
+    st.markdown("#### 🏢 Entreprise, alertes et relances")
+    with st.form("admin_settings_form"):
+        entreprise_nom = st.text_input("Nom de l'entreprise", settings["entreprise_nom"])
+        entreprise_siret = st.text_input("SIRET (14 chiffres, optionnel)", settings["entreprise_siret"])
+        entreprise_adresse = st.text_input("Adresse", settings["entreprise_adresse"])
+        entreprise_email = st.text_input("E-mail de contact", settings["entreprise_email"])
+        seuil_solde = st.number_input("Alerte si solde sous (€)", value=float(settings["seuil_solde_bas_eur"]))
+        seuil_autonomie = st.number_input("Alerte si autonomie sous (mois)",
+                                          value=float(settings["seuil_autonomie_mois"]), step=0.5)
+        relance_delai = st.number_input("Relancer après (jours de retard)",
+                                        value=int(settings["relance_delai_jours"]), min_value=1, max_value=90)
+        modele_relance = st.text_area("Modèle de relance ({numero}, {montant}, {echeance})",
+                                      settings["modele_relance"], height=140)
+        if st.form_submit_button("Enregistrer les paramètres"):
+            try:
+                st.session_state["admin_settings"] = validate_settings({
+                    **settings, "entreprise_nom": entreprise_nom,
+                    "entreprise_siret": entreprise_siret, "entreprise_adresse": entreprise_adresse,
+                    "entreprise_email": entreprise_email, "seuil_solde_bas_eur": seuil_solde,
+                    "seuil_autonomie_mois": seuil_autonomie, "relance_delai_jours": relance_delai,
+                    "modele_relance": modele_relance})
+                audit("Paramètres entreprise/alertes", entreprise_nom or "sans nom")
+                st.success("Paramètres enregistrés pour cette session (exportez la configuration pour les conserver).")
+                st.rerun()
+            except (ValueError, PermissionError) as exc:
+                st.error(str(exc))
+    if df is not None and len(df):
+        current_balance = float(opening_balance) + float(df["amount"].sum())
+        if current_balance < settings["seuil_solde_bas_eur"]:
+            st.warning(f"⚠️ Solde {fmt_eur(current_balance)} sous le seuil d'alerte "
+                       f"{fmt_eur(settings['seuil_solde_bas_eur'])}.")
+        else:
+            st.success(f"Solde {fmt_eur(current_balance)} au-dessus du seuil d'alerte.")
+
+    # --- Imports : mapping mémorisé, modèles, réinitialisation ---
+    st.markdown("#### 🧩 Imports et alignement mémorisé")
+    memorized = settings.get("mapping_memorise") or {}
+    if memorized:
+        st.dataframe(pd.DataFrame([
+            {"Zone": IMPORT_ZONES[z]["label"], "Champ": IMPORT_ZONES[z]["fields"][f]["label"],
+             "Colonne mémorisée": source}
+            for z, fields in memorized.items() if z in IMPORT_ZONES
+            for f, source in fields.items() if source and f in IMPORT_ZONES[z]["fields"]]),
+            width="stretch", hide_index=True)
+        if st.button("Oublier le mapping mémorisé"):
+            settings["mapping_memorise"] = {}
+            st.session_state["admin_settings"] = validate_settings(settings)
+            audit("Mapping mémorisé effacé", "")
+            st.rerun()
+    else:
+        st.caption("Aucun mapping mémorisé : il se remplit à la première validation d'alignement.")
+    st.download_button("⬇️ Classeur modèle complet (toutes les zones)",
+                       template_workbook_bytes(), "daily-dash-modeles.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       key="admin_tpl_all")
+    if st.button("Revalider l'alignement au prochain import"):
+        st.session_state.pop("validated_mapping", None)
+        st.session_state.pop("ignored_mapping_signature", None)
+        st.success("Le prochain fichier repassera par l'écran de vérification.")
+
+    # --- Sauvegarde / restauration / export de la configuration admin ---
+    st.markdown("#### 💾 Sauvegarde, restauration et export")
+    st.caption("La sauvegarde des données métier est dans le panneau latéral (section Base de données). "
+               "Ici : la configuration Admin (utilisateurs hashés + paramètres).")
+    st.download_button("⬇️ Exporter la configuration Admin (JSON)",
+                       export_admin_config(users, settings), "daily-dash-admin-config.json",
+                       "application/json", key="admin_export_config")
+    config_file = st.file_uploader("Restaurer une configuration Admin (JSON)",
+                                   type=["json"], key="admin_import_config")
+    if config_file is not None and st.button("Restaurer cette configuration"):
+        try:
+            imported_users, imported_settings = import_admin_config(config_file.getvalue(), role)
+            st.session_state["admin_users"] = imported_users
+            st.session_state["admin_settings"] = imported_settings
+            audit("Restauration configuration Admin", f"{len(imported_users)} utilisateur(s)")
+            st.success("Configuration restaurée.")
+            st.rerun()
+        except (ValueError, PermissionError) as exc:
+            st.error(str(exc))
+    if df is not None and can(role, "export"):
+        export_csv_download("⬇️ Exporter les transactions (CSV)", df,
+                            "transactions_export.csv", "admin_export_tx")
+    else:
+        st.button("⬇️ Exporter les transactions (CSV)", disabled=True,
+                  help="Aucune transaction chargée : importez un fichier ou lancez la démonstration.")
+
+    # --- Journal d'audit de la session ---
+    st.markdown("#### 🕘 Journal d'audit")
+    entries = audit_for_user(st.session_state.get("audit", []))
+    if entries:
+        st.dataframe(pd.DataFrame(entries), width="stretch", hide_index=True)
+    else:
+        st.caption("Aucune action journalisée dans cette session.")
+
+    # --- Santé système et licence, sans promesse inventée ---
+    st.markdown("#### 🩺 Santé système")
+    datasets = {"transactions": df, "factures clients": invoices, "salariés": employees,
+                "chantiers": chantiers, "clients": clients, "fournisseurs": suppliers}
+    st.dataframe(pd.DataFrame(system_health(
+        datasets=datasets, audit_entries=len(entries), users=users,
+        demo_mode=bool(st.session_state.get("demo")),
+        database_configured=bool(supabase_config(configured_secrets)))),
+        width="stretch", hide_index=True)
+    st.markdown("#### 🎫 Licence / abonnement")
+    st.info(f"{LICENCE_PLACEHOLDER['statut']}. Offre envisagée : {LICENCE_PLACEHOLDER['offre']}. "
+            f"{LICENCE_PLACEHOLDER['paiement']}.")
+    st.button("Activer une licence", disabled=True,
+              help="Non branché : aucun paiement en ligne pour l'instant, "
+                   "l'activation se fera à la commercialisation.")
+
+# --- Admin accessible même sans données : le back-end ne dépend pas des imports ---
+if df is None and can(role, "admin") and st.session_state.get("nav_group") == "⚙️ Admin":
+    render_admin()
+    st.stop()
 if df is None:
     st.info("💡 Chargez votre export bancaire ou lancez la démonstration pour commencer.")
     st.stop()
@@ -648,30 +1099,44 @@ c4.metric("Autonomie", f"{str(health['runway_mois']).replace('.', ',')} mois" if
 c5.metric("Retard paiement", f"{health['retard_moyen_jours']} jours" if health['retard_moyen_jours'] else "—", border=True,
           help="Ancienneté moyenne des factures clients en retard.")
 
-tab_labels = ["🧭 Dirigeant", "📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties"]
-if can(role, "prevision"):
-    tab_labels.append("🔮 Prévision et alertes")
-if can(role, "impayes"):
-    tab_labels.append("⏰ Impayés")
-    tab_labels.append("🧾 Facturation électronique")
-if can(role, "salaries"):
-    tab_labels.append("👥 Salariés")
-if can(role, "prevision"):
-    tab_labels.append("📅 Échéances")
-if can(role, "admin"):
-    tab_labels.append("🕘 Historique")
-if can(role, "prevision"):
-    tab_labels.append("🏗️ Chantiers")
-if can(role, "directories"):
-    tab_labels.append("🏢 Clients & fournisseurs")
-tab_labels.append("📋 Transactions")
+# --- Navigation claire en pilules : entrées simples, aucun onglet perdu ---
+# Les 13 onglets existants sont regroupés par usage ; l'état actif est
+# visible (pilule dégradée), icônes + libellés français, défilement mobile.
+NAV_GROUPS = {
+    "🏠 Accueil": ["🧭 Dirigeant"],
+    "💶 Trésorerie": ["📈 Flux mensuels", "🧾 Catégories", "🏆 Contreparties", "📋 Transactions"],
+    "🔮 Prévision": ["🔮 Prévision et alertes", "📅 Échéances"],
+    "⏰ Impayés": ["⏰ Impayés", "🧾 Facturation électronique"],
+    "🏗️ Chantiers": ["🏗️ Chantiers"],
+    "👥 Équipe & tiers": ["👥 Salariés", "🏢 Clients & fournisseurs"],
+    "🕘 Suivi": ["🕘 Historique"],
+    "⚙️ Admin": ["⚙️ Admin / Paramètres"],
+}
+_TAB_PERMISSIONS = {
+    "🔮 Prévision et alertes": "prevision", "📅 Échéances": "prevision",
+    "⏰ Impayés": "impayes", "🧾 Facturation électronique": "impayes",
+    "👥 Salariés": "salaries", "🏗️ Chantiers": "prevision",
+    "🏢 Clients & fournisseurs": "directories", "🕘 Historique": "admin",
+    "⚙️ Admin / Paramètres": "admin",
+}
+_visible_groups = {}
+for _group, _labels in NAV_GROUPS.items():
+    _visible = [label for label in _labels
+                if label not in _TAB_PERMISSIONS or can(role, _TAB_PERMISSIONS[label])]
+    if _visible:
+        _visible_groups[_group] = _visible
+if st.session_state.get("nav_group") not in _visible_groups:
+    st.session_state["nav_group"] = next(iter(_visible_groups))
+nav_group = st.segmented_control("Navigation", list(_visible_groups),
+                                 key="nav_group", label_visibility="collapsed")
+tab_labels = _visible_groups[nav_group]
 tabs = dict(zip(tab_labels, st.tabs(tab_labels)))
-tab_dir = tabs["🧭 Dirigeant"]
-tab_flux = tabs["📈 Flux mensuels"]
+tab_dir = tabs.get("🧭 Dirigeant")
+tab_flux = tabs.get("📈 Flux mensuels")
 tab_ch = tabs.get("🏗️ Chantiers")
-tab_cat = tabs["🧾 Catégories"]
-tab_top = tabs["🏆 Contreparties"]
-tab_data = tabs["📋 Transactions"]
+tab_cat = tabs.get("🧾 Catégories")
+tab_top = tabs.get("🏆 Contreparties")
+tab_data = tabs.get("📋 Transactions")
 tab_prev = tabs.get("🔮 Prévision et alertes")
 tab_imp = tabs.get("⏰ Impayés")
 tab_fe = tabs.get("🧾 Facturation électronique")
@@ -679,181 +1144,186 @@ tab_sal = tabs.get("👥 Salariés")
 tab_hist = tabs.get("🕘 Historique")
 tab_ech = tabs.get("📅 Échéances")
 tab_ops = tabs.get("🏢 Clients & fournisseurs")
+tab_admin = tabs.get("⚙️ Admin / Paramètres")
 
 # --- Onglet Dirigeant : synthèse, point bas, alertes ---
-with tab_dir:
-    st.subheader("L'essentiel en 10 secondes")
-    ex = executive_summary(
-        df,
-        unpaid_invoices if can(role, "impayes") or can(role, "prevision") else None,
-        employees if can(role, "salaries") or can(role, "prevision") else None,
-        opening_balance=opening_balance,
-        supplier_payments=supplier_schedule(btp_data["achats"]) if can(role, "prevision") else None,
-        transfers=_transfers_all, transfer_decisions=_decisions)
-    d1, d2, d3 = st.columns(3)
-    d1.metric("💶 Solde", fmt_eur(ex['solde']), border=True, help="Solde d'ouverture plus mouvements importés.")
-    d2.metric("⏳ Autonomie", f"{str(ex['runway_mois']).replace('.', ',')} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
-    d3.metric("🔮 Projeté 13 sem.",
-              fmt_eur(ex['solde_13_semaines']) if can(role, "prevision") else "—",
-              border=True, help="Prévision glissante, réservée aux rôles user et admin.")
-    if ex["prochaine_paie"] and can(role, "salaries"):
-        st.write(f"**Prochaine paie** : {ex['prochaine_paie']['montant']:,.0f} € le "
-                 f"{ex['prochaine_paie']['date'].strftime('%d/%m/%Y')}".replace(",", " "))
-    if ex["plus_gros_impaye"] and can(role, "impayes"):
-        st.write(f"**Plus gros impayé** : {ex['plus_gros_impaye']['client']} — "
-                 f"{ex['plus_gros_impaye']['montant']:,.0f} €".replace(",", " "))
-    if can(role, "prevision"):
-        weekly_dir = weekly_forecast_with_payroll(
+if tab_dir is not None:
+    with tab_dir:
+        st.subheader("L'essentiel en 10 secondes")
+        ex = executive_summary(
             df,
             unpaid_invoices if can(role, "impayes") or can(role, "prevision") else None,
             employees if can(role, "salaries") or can(role, "prevision") else None,
             opening_balance=opening_balance,
             supplier_payments=supplier_schedule(btp_data["achats"]) if can(role, "prevision") else None,
             transfers=_transfers_all, transfer_decisions=_decisions)
-        balance_chart = alt.Chart(weekly_dir).mark_area(
-            line={"color": "#2563EB"}, color=alt.Gradient(
-                gradient="linear",
-                stops=[alt.GradientStop(color="#2563EB", offset=0),
-                       alt.GradientStop(color="#DBEAFE", offset=1)],
-                x1=1, x2=1, y1=1, y2=0)).encode(
-            x=alt.X("debut:T", title="Semaine"),
-            y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)),
-            tooltip=["semaine:Q", alt.Tooltip("solde_projete:Q", format=",.0f")])
-        lowest = weekly_dir.loc[weekly_dir["solde_projete"].idxmin()]
-        st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines", background="transparent"),
-                        width="stretch")
-        st.caption(f"Point bas projeté : {fmt_eur(lowest['solde_projete'])} en semaine {int(lowest['semaine'])} "
-                   f"({pd.Timestamp(lowest['debut']).strftime('%d/%m/%Y')}). Prévisionnel, pas un solde bancaire.")
-    # --- Synthèse modules réels ; « non renseigné » quand la donnée manque ---
-    # Données complètes + filtres : les cartes sont filtrées, le solde et
-    # la prévision 13 semaines restent globaux (garantie lot H, testée).
-    dash = executive_dashboard(
-        df,
-        unpaid_invoices if can(role, "impayes") else None,
-        employees if can(role, "salaries") else None,
-        btp_data["achats"] if can(role, "prevision") else None,
-        chantiers if can(role, "prevision") else None,
-        chantier_costs if can(role, "prevision") else None,
-                               opening_balance=opening_balance,
-                               filters=cross_filters, transfers=_transfers_all,
-                               transfer_decisions=_decisions)
-    if dash["notice_filtres"]:
-        st.info(dash["notice_filtres"])
-    st.caption(f"Solde d'ouverture saisi : {fmt_eur(dash['solde_ouverture'])} · "
-               "solde estimé = ouverture + mouvements importés.")
-    _sit = dash["situation_chantiers"]
-    if _sit:
-        st.caption(f"🏗️ Situation chantiers : {_sit['nombre']} chantier(s), "
-                   f"marché total {fmt_eur(_sit['marche_total'])}, "
-                   f"reste à facturer {fmt_eur(_sit['reste_a_facturer'])}, "
-                   f"reste à encaisser {fmt_eur(_sit['reste_a_encaisser'])}, "
-                   f"trésorerie bloquée {fmt_eur(_sit['tresorerie_bloquee'])}, "
-                   f"{_sit['a_risque']} à risque.")
-    else:
-        st.caption("🏗️ Situation chantiers : Non renseigné (importez les chantiers).")
-    e1, e2, e3 = st.columns(3)
-    imp = dash["factures_clients_impayees"]
-    e1.metric("⏰ Factures clients impayées",
-              fmt_eur(imp["montant"]) if imp else "Non renseigné", border=True,
-              help=f"{imp['nombre']} facture(s) en retard." if imp else "Importez les factures clients.")
-    fou = dash["factures_fournisseurs_a_payer"]
-    e2.metric("🛒 Fournisseurs à payer",
-              fmt_eur(fou["total"]) if fou else "Non renseigné", border=True,
-              help=f"Dont {fmt_eur(fou['en_retard'])} en retard." if fou else "Importez le module Achats.")
-    sal = dash["masse_salariale_estimee"]
-    e3.metric("👥 Masse salariale estimée / mois",
-              fmt_eur(sal["cout_employeur_mensuel"]) if sal else "Non renseigné", border=True,
-              help="Coût employeur estimé, pas un calcul de paie officiel." if sal else "Importez les fiches salariés.")
-    if dash["chantiers_a_risque"]:
-        st.subheader("🏗️ Chantiers à risque")
-        for risque in dash["chantiers_a_risque"][:5]:
-            st.warning(f"⚠️ {risque['chantier']} : {' ; '.join(risque['motifs'])} → onglet 🏗️ Chantiers")
-    # --- Centre de notifications centralisé, trié par priorité ---
-    st.subheader("🔔 Centre de notifications")
-    _notifs = notifications(
-        df,
-        unpaid_invoices if can(role, "impayes") else None,
-        employees if can(role, "salaries") else None,
-        btp_data["achats"] if can(role, "prevision") else None,
-        chantiers if can(role, "prevision") else None,
-        chantier_costs if can(role, "prevision") else None,
-        btp_data["documents"] if can(role, "prevision") else None,
-        btp_data["echeances"] if can(role, "prevision") else None,
-        st.session_state.get("validations_locales", btp_data["validations"])
-        if can(role, "validations") else None,
-                            opening_balance=opening_balance, filters=cross_filters,
-                            transfers=_transfers_all, transfer_decisions=_decisions)
-    if filter_notice(cross_filters):
-        st.caption("Alertes limitées à la sélection filtrée ; l'alerte de "
-                   "trésorerie prévisionnelle reste calculée sur les données complètes.")
-    if _notifs:
-        for notif in _notifs[:8]:
-            icon = "🔴" if notif["priorite"] == 1 else "🟠" if notif["priorite"] == 2 else "🟡"
-            st.warning(f"{icon} {notif['type']} — {notif['message']} → onglet {notif['onglet']}")
-        if len(_notifs) > 8:
-            with st.expander(f"Voir les {len(_notifs) - 8} autres notifications"):
-                for notif in _notifs[8:]:
-                    st.write(f"• {notif['type']} — {notif['message']} → onglet {notif['onglet']}")
-    else:
-        st.success("✅ Aucune notification : rien à signaler sur les modules renseignés.")
+        d1, d2, d3 = st.columns(3)
+        d1.metric("💶 Solde", fmt_eur(ex['solde']), border=True, help="Solde d'ouverture plus mouvements importés.")
+        d2.metric("⏳ Autonomie", f"{str(ex['runway_mois']).replace('.', ',')} mois" if ex['runway_mois'] else "—", border=True, help="Solde rapporté aux décaissements mensuels moyens.")
+        d3.metric("🔮 Projeté 13 sem.",
+                  fmt_eur(ex['solde_13_semaines']) if can(role, "prevision") else "—",
+                  border=True, help="Prévision glissante, réservée aux rôles user et admin.")
+        if ex["prochaine_paie"] and can(role, "salaries"):
+            st.write(f"**Prochaine paie** : {ex['prochaine_paie']['montant']:,.0f} € le "
+                     f"{ex['prochaine_paie']['date'].strftime('%d/%m/%Y')}".replace(",", " "))
+        if ex["plus_gros_impaye"] and can(role, "impayes"):
+            st.write(f"**Plus gros impayé** : {ex['plus_gros_impaye']['client']} — "
+                     f"{ex['plus_gros_impaye']['montant']:,.0f} €".replace(",", " "))
+        if can(role, "prevision"):
+            weekly_dir = weekly_forecast_with_payroll(
+                df,
+                unpaid_invoices if can(role, "impayes") or can(role, "prevision") else None,
+                employees if can(role, "salaries") or can(role, "prevision") else None,
+                opening_balance=opening_balance,
+                supplier_payments=supplier_schedule(btp_data["achats"]) if can(role, "prevision") else None,
+                transfers=_transfers_all, transfer_decisions=_decisions)
+            balance_chart = alt.Chart(weekly_dir).mark_area(
+                line={"color": "#2563EB"}, color=alt.Gradient(
+                    gradient="linear",
+                    stops=[alt.GradientStop(color="#2563EB", offset=0),
+                           alt.GradientStop(color="#DBEAFE", offset=1)],
+                    x1=1, x2=1, y1=1, y2=0)).encode(
+                x=alt.X("debut:T", title="Semaine"),
+                y=alt.Y("solde_projete:Q", title="Solde projeté (€)", scale=alt.Scale(zero=False)),
+                tooltip=["semaine:Q", alt.Tooltip("solde_projete:Q", format=",.0f")])
+            lowest = weekly_dir.loc[weekly_dir["solde_projete"].idxmin()]
+            st.altair_chart(balance_chart.properties(height=260, title="Solde projeté sur 13 semaines", background="transparent"),
+                            width="stretch")
+            st.caption(f"Point bas projeté : {fmt_eur(lowest['solde_projete'])} en semaine {int(lowest['semaine'])} "
+                       f"({pd.Timestamp(lowest['debut']).strftime('%d/%m/%Y')}). Prévisionnel, pas un solde bancaire.")
+        # --- Synthèse modules réels ; « non renseigné » quand la donnée manque ---
+        # Données complètes + filtres : les cartes sont filtrées, le solde et
+        # la prévision 13 semaines restent globaux (garantie lot H, testée).
+        dash = executive_dashboard(
+            df,
+            unpaid_invoices if can(role, "impayes") else None,
+            employees if can(role, "salaries") else None,
+            btp_data["achats"] if can(role, "prevision") else None,
+            chantiers if can(role, "prevision") else None,
+            chantier_costs if can(role, "prevision") else None,
+                                   opening_balance=opening_balance,
+                                   filters=cross_filters, transfers=_transfers_all,
+                                   transfer_decisions=_decisions)
+        if dash["notice_filtres"]:
+            st.info(dash["notice_filtres"])
+        st.caption(f"Solde d'ouverture saisi : {fmt_eur(dash['solde_ouverture'])} · "
+                   "solde estimé = ouverture + mouvements importés.")
+        _sit = dash["situation_chantiers"]
+        if _sit:
+            st.caption(f"🏗️ Situation chantiers : {_sit['nombre']} chantier(s), "
+                       f"marché total {fmt_eur(_sit['marche_total'])}, "
+                       f"reste à facturer {fmt_eur(_sit['reste_a_facturer'])}, "
+                       f"reste à encaisser {fmt_eur(_sit['reste_a_encaisser'])}, "
+                       f"trésorerie bloquée {fmt_eur(_sit['tresorerie_bloquee'])}, "
+                       f"{_sit['a_risque']} à risque.")
+        else:
+            st.caption("🏗️ Situation chantiers : Non renseigné (importez les chantiers).")
+        e1, e2, e3 = st.columns(3)
+        imp = dash["factures_clients_impayees"]
+        e1.metric("⏰ Factures clients impayées",
+                  fmt_eur(imp["montant"]) if imp else "Non renseigné", border=True,
+                  help=f"{imp['nombre']} facture(s) en retard." if imp else "Importez les factures clients.")
+        fou = dash["factures_fournisseurs_a_payer"]
+        e2.metric("🛒 Fournisseurs à payer",
+                  fmt_eur(fou["total"]) if fou else "Non renseigné", border=True,
+                  help=f"Dont {fmt_eur(fou['en_retard'])} en retard." if fou else "Importez le module Achats.")
+        sal = dash["masse_salariale_estimee"]
+        e3.metric("👥 Masse salariale estimée / mois",
+                  fmt_eur(sal["cout_employeur_mensuel"]) if sal else "Non renseigné", border=True,
+                  help="Coût employeur estimé, pas un calcul de paie officiel." if sal else "Importez les fiches salariés.")
+        if dash["chantiers_a_risque"]:
+            st.subheader("🏗️ Chantiers à risque")
+            for risque in dash["chantiers_a_risque"][:5]:
+                st.warning(f"⚠️ {risque['chantier']} : {' ; '.join(risque['motifs'])} → onglet 🏗️ Chantiers")
+        # --- Centre de notifications centralisé, trié par priorité ---
+        st.subheader("🔔 Centre de notifications")
+        _notifs = notifications(
+            df,
+            unpaid_invoices if can(role, "impayes") else None,
+            employees if can(role, "salaries") else None,
+            btp_data["achats"] if can(role, "prevision") else None,
+            chantiers if can(role, "prevision") else None,
+            chantier_costs if can(role, "prevision") else None,
+            btp_data["documents"] if can(role, "prevision") else None,
+            btp_data["echeances"] if can(role, "prevision") else None,
+            st.session_state.get("validations_locales", btp_data["validations"])
+            if can(role, "validations") else None,
+                                opening_balance=opening_balance, filters=cross_filters,
+                                transfers=_transfers_all, transfer_decisions=_decisions)
+        if filter_notice(cross_filters):
+            st.caption("Alertes limitées à la sélection filtrée ; l'alerte de "
+                       "trésorerie prévisionnelle reste calculée sur les données complètes.")
+        if _notifs:
+            for notif in _notifs[:8]:
+                icon = "🔴" if notif["priorite"] == 1 else "🟠" if notif["priorite"] == 2 else "🟡"
+                st.warning(f"{icon} {notif['type']} — {notif['message']} → onglet {notif['onglet']}")
+            if len(_notifs) > 8:
+                with st.expander(f"Voir les {len(_notifs) - 8} autres notifications"):
+                    for notif in _notifs[8:]:
+                        st.write(f"• {notif['type']} — {notif['message']} → onglet {notif['onglet']}")
+        else:
+            st.success("✅ Aucune notification : rien à signaler sur les modules renseignés.")
 
 # --- Onglet Flux mensuels : encaissements, décaissements, solde cumulé ---
-with tab_flux:
-    end_exclusive = pd.Timestamp(date_range[1]) + pd.Timedelta(days=1)
-    period_transactions = df[(df["date"] >= start) & (df["date"] < end_exclusive)]
-    period_opening_balance = opening_balance + float(df.loc[df["date"] < start, "amount"].sum())
-    monthly_selected = monthly_cashflow(filtered)[["month", "encaissements", "decaissements"]]
-    monthly_balance = monthly_cashflow(
-        period_transactions, opening_balance=period_opening_balance
-    )[["month", "solde_cumule"]]
-    monthly = monthly_balance.merge(monthly_selected, on="month", how="left").fillna(
-        {"encaissements": 0.0, "decaissements": 0.0}
-    )
-    monthly["net"] = monthly["encaissements"] + monthly["decaissements"]
-    long = monthly.melt(id_vars="month", value_vars=["encaissements", "decaissements"], var_name="flux", value_name="montant")
-    bars = alt.Chart(long).mark_bar().encode(
-        x=alt.X("month:T", title="Mois"), y=alt.Y("montant:Q", title="€"),
-        color=alt.Color("flux:N", title=""), tooltip=["month:T", "flux:N", alt.Tooltip("montant:Q", format=",.0f")],
-    )
-    line = alt.Chart(monthly).mark_line(point=True, color="#111").encode(
-        x="month:T", y=alt.Y("solde_cumule:Q", title="Solde cumulé (€)"),
-        tooltip=["month:T", alt.Tooltip("solde_cumule:Q", format=",.0f")],
-    )
-    st.altair_chart((bars + line).properties(height=380), width="stretch")
-    show(monthly)
+if tab_flux is not None:
+    with tab_flux:
+        end_exclusive = pd.Timestamp(date_range[1]) + pd.Timedelta(days=1)
+        period_transactions = df[(df["date"] >= start) & (df["date"] < end_exclusive)]
+        period_opening_balance = opening_balance + float(df.loc[df["date"] < start, "amount"].sum())
+        monthly_selected = monthly_cashflow(filtered)[["month", "encaissements", "decaissements"]]
+        monthly_balance = monthly_cashflow(
+            period_transactions, opening_balance=period_opening_balance
+        )[["month", "solde_cumule"]]
+        monthly = monthly_balance.merge(monthly_selected, on="month", how="left").fillna(
+            {"encaissements": 0.0, "decaissements": 0.0}
+        )
+        monthly["net"] = monthly["encaissements"] + monthly["decaissements"]
+        long = monthly.melt(id_vars="month", value_vars=["encaissements", "decaissements"], var_name="flux", value_name="montant")
+        bars = alt.Chart(long).mark_bar().encode(
+            x=alt.X("month:T", title="Mois"), y=alt.Y("montant:Q", title="€"),
+            color=alt.Color("flux:N", title=""), tooltip=["month:T", "flux:N", alt.Tooltip("montant:Q", format=",.0f")],
+        )
+        line = alt.Chart(monthly).mark_line(point=True, color="#111").encode(
+            x="month:T", y=alt.Y("solde_cumule:Q", title="Solde cumulé (€)"),
+            tooltip=["month:T", alt.Tooltip("solde_cumule:Q", format=",.0f")],
+        )
+        st.altair_chart((bars + line).properties(height=380), width="stretch")
+        show(monthly)
 
 # --- Onglet Catégories : répartition des charges et produits ---
-with tab_cat:
-    cats = by_category(filtered)
-    chart = alt.Chart(cats).mark_bar().encode(
-        x=alt.X("abs_total:Q", title="Montant absolu (€)"),
-        y=alt.Y("category:N", sort="-x", title=""),
-        color=alt.condition(alt.datum.total > 0, alt.value("#2ca02c"), alt.value("#d62728")),
-        tooltip=["category:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"],
-    )
-    st.altair_chart(chart.properties(height=360), width="stretch")
-    charges = cats[cats["total"] < 0].copy()
-    if not charges.empty:
-        donut = alt.Chart(charges).mark_arc(innerRadius=70, outerRadius=130).encode(
-            theta=alt.Theta("abs_total:Q", title="Charges (€)"),
-            color=alt.Color("category:N", title="Catégorie",
-                            scale=alt.Scale(scheme="tableau20")),
-            tooltip=["category:N", alt.Tooltip("abs_total:Q", format=",.0f")])
-        st.altair_chart(donut.properties(height=360, title="Répartition des charges par catégorie"),
-                        width="stretch")
-    show(cats.drop(columns="abs_total")[["category", "total", "operations"]])
+if tab_cat is not None:
+    with tab_cat:
+        cats = by_category(filtered)
+        chart = alt.Chart(cats).mark_bar().encode(
+            x=alt.X("abs_total:Q", title="Montant absolu (€)"),
+            y=alt.Y("category:N", sort="-x", title=""),
+            color=alt.condition(alt.datum.total > 0, alt.value("#2ca02c"), alt.value("#d62728")),
+            tooltip=["category:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"],
+        )
+        st.altair_chart(chart.properties(height=360), width="stretch")
+        charges = cats[cats["total"] < 0].copy()
+        if not charges.empty:
+            donut = alt.Chart(charges).mark_arc(innerRadius=70, outerRadius=130).encode(
+                theta=alt.Theta("abs_total:Q", title="Charges (€)"),
+                color=alt.Color("category:N", title="Catégorie",
+                                scale=alt.Scale(scheme="tableau20")),
+                tooltip=["category:N", alt.Tooltip("abs_total:Q", format=",.0f")])
+            st.altair_chart(donut.properties(height=360, title="Répartition des charges par catégorie"),
+                            width="stretch")
+        show(cats.drop(columns="abs_total")[["category", "total", "operations"]])
 
 # --- Onglet Contreparties : principaux clients et fournisseurs ---
-with tab_top:
-    top = top_counterparties(filtered, n=10)
-    top_chart = alt.Chart(top).mark_bar(cornerRadiusEnd=4).encode(
-        x=alt.X("total:Q", title="Total (€)"),
-        y=alt.Y("counterparty:N", sort="-x", title=""),
-        color=alt.condition(alt.datum.total > 0, alt.value("#16A34A"), alt.value("#DC2626")),
-        tooltip=["counterparty:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"])
-    st.altair_chart(top_chart.properties(height=360, title="Top 10 des contreparties (vert : encaissements, rouge : décaissements)"),
-                    width="stretch")
-    show(top.drop(columns="abs_total")[["counterparty", "total", "operations", "category"]])
+if tab_top is not None:
+    with tab_top:
+        top = top_counterparties(filtered, n=10)
+        top_chart = alt.Chart(top).mark_bar(cornerRadiusEnd=4).encode(
+            x=alt.X("total:Q", title="Total (€)"),
+            y=alt.Y("counterparty:N", sort="-x", title=""),
+            color=alt.condition(alt.datum.total > 0, alt.value("#16A34A"), alt.value("#DC2626")),
+            tooltip=["counterparty:N", alt.Tooltip("total:Q", format=",.0f"), "operations:Q"])
+        st.altair_chart(top_chart.properties(height=360, title="Top 10 des contreparties (vert : encaissements, rouge : décaissements)"),
+                        width="stretch")
+        show(top.drop(columns="abs_total")[["counterparty", "total", "operations", "category"]])
 
 # --- Onglet Prévision : 13 semaines, scénarios, charges récurrentes, anomalies ---
 if tab_prev is not None:
@@ -1361,84 +1831,85 @@ if tab_fe is not None:
         "plateforme_agreee": "Plateforme agréée"}))
 
 
-with tab_data:
-    show(filtered.sort_values("date", ascending=False))
-    st.divider()
-    st.subheader("🔍 Doublons et transferts internes à valider")
-    st.caption("Détection uniquement : aucune transaction n'est supprimée ni exclue "
-               "des indicateurs sans votre validation explicite. Décisions conservées "
-               "en session et dans la sauvegarde locale.")
-    _dups = find_duplicates(df)
-    st.markdown("#### Transactions potentiellement dupliquées")
-    if _dups.empty:
-        st.success("Aucun doublon potentiel détecté.")
-    else:
-        for _did, _group in _dups.groupby("detection_id"):
-            _r = _group.iloc[0]
-            _state = _decisions.get(_did, "à valider")
-            st.write(f"**{_r['type_detection']}** · confiance {_r['confiance']} · "
-                     f"{_r['counterparty']} · {fmt_eur(_r['amount'])} · "
-                     f"{len(_group)} occurrence(s) · décision : {_state}")
-            show(_group.drop(columns=["empreinte"], errors="ignore"))
-            if not can(role, "validations"):
-                st.caption("Décision réservée aux rôles user et admin.")
-                continue
-            _c1, _c2, _c3 = st.columns(3)
-            if _c1.button("Confirmer le doublon", key=f"dup_ok_{_did}"):
-                require(role, "validations")
-                _decisions[_did] = "confirme"
-                audit("Doublon confirmé", str(_did))
-                st.rerun()
-            if _c2.button("Rejeter (pas un doublon)", key=f"dup_no_{_did}"):
-                require(role, "validations")
-                _decisions[_did] = "rejete"
-                audit("Doublon rejeté", str(_did))
-                st.rerun()
-            if _c3.button("Réinitialiser", key=f"dup_reset_{_did}"):
-                require(role, "validations")
-                _decisions.pop(_did, None)
-                st.rerun()
-        st.caption("Un doublon confirmé reste affiché et comptabilisé : sa correction "
-                   "se fait dans l'export bancaire source, jamais par suppression silencieuse ici.")
-    st.markdown("#### Transferts internes probables")
-    if _transfers_all.empty:
-        st.success("Aucun transfert interne probable détecté (nécessite plusieurs comptes).")
-    else:
-        for _, _tr in _transfers_all.iterrows():
-            _tid = _tr["detection_id"]
-            _state = _decisions.get(_tid, "à valider")
-            st.write(f"**{fmt_eur(_tr['montant'])}** · {_tr['compte_debit']} → {_tr['compte_credit']} · "
-                     f"débit {pd.to_datetime(_tr['date_debit']).strftime('%d/%m/%Y')} · "
-                     f"crédit {pd.to_datetime(_tr['date_credit']).strftime('%d/%m/%Y')} · "
-                     f"confiance {_tr['confiance']} · décision : {_state}")
-            if not can(role, "validations"):
-                st.caption("Décision réservée aux rôles user et admin.")
-                continue
-            _c1, _c2, _c3 = st.columns(3)
-            if _c1.button("Confirmer le transfert interne", key=f"trf_ok_{_tid}"):
-                require(role, "validations")
-                _decisions[_tid] = "confirme"
-                audit("Transfert interne confirmé", str(_tid))
-                st.rerun()
-            if _c2.button("Rejeter (flux réel)", key=f"trf_no_{_tid}"):
-                require(role, "validations")
-                _decisions[_tid] = "rejete"
-                audit("Transfert interne rejeté", str(_tid))
-                st.rerun()
-            if _c3.button("Réinitialiser", key=f"trf_reset_{_tid}"):
-                require(role, "validations")
-                _decisions.pop(_tid, None)
-                st.rerun()
-        st.caption("Seuls les transferts confirmés sont exclus des encaissements/décaissements "
-                   "consolidés ; réinitialiser ou rejeter les réintègre immédiatement.")
+if tab_data is not None:
+    with tab_data:
+        show(filtered.sort_values("date", ascending=False))
+        st.divider()
+        st.subheader("🔍 Doublons et transferts internes à valider")
+        st.caption("Détection uniquement : aucune transaction n'est supprimée ni exclue "
+                   "des indicateurs sans votre validation explicite. Décisions conservées "
+                   "en session et dans la sauvegarde locale.")
+        _dups = find_duplicates(df)
+        st.markdown("#### Transactions potentiellement dupliquées")
+        if _dups.empty:
+            st.success("Aucun doublon potentiel détecté.")
+        else:
+            for _did, _group in _dups.groupby("detection_id"):
+                _r = _group.iloc[0]
+                _state = _decisions.get(_did, "à valider")
+                st.write(f"**{_r['type_detection']}** · confiance {_r['confiance']} · "
+                         f"{_r['counterparty']} · {fmt_eur(_r['amount'])} · "
+                         f"{len(_group)} occurrence(s) · décision : {_state}")
+                show(_group.drop(columns=["empreinte"], errors="ignore"))
+                if not can(role, "validations"):
+                    st.caption("Décision réservée aux rôles user et admin.")
+                    continue
+                _c1, _c2, _c3 = st.columns(3)
+                if _c1.button("Confirmer le doublon", key=f"dup_ok_{_did}"):
+                    require(role, "validations")
+                    _decisions[_did] = "confirme"
+                    audit("Doublon confirmé", str(_did))
+                    st.rerun()
+                if _c2.button("Rejeter (pas un doublon)", key=f"dup_no_{_did}"):
+                    require(role, "validations")
+                    _decisions[_did] = "rejete"
+                    audit("Doublon rejeté", str(_did))
+                    st.rerun()
+                if _c3.button("Réinitialiser", key=f"dup_reset_{_did}"):
+                    require(role, "validations")
+                    _decisions.pop(_did, None)
+                    st.rerun()
+            st.caption("Un doublon confirmé reste affiché et comptabilisé : sa correction "
+                       "se fait dans l'export bancaire source, jamais par suppression silencieuse ici.")
+        st.markdown("#### Transferts internes probables")
+        if _transfers_all.empty:
+            st.success("Aucun transfert interne probable détecté (nécessite plusieurs comptes).")
+        else:
+            for _, _tr in _transfers_all.iterrows():
+                _tid = _tr["detection_id"]
+                _state = _decisions.get(_tid, "à valider")
+                st.write(f"**{fmt_eur(_tr['montant'])}** · {_tr['compte_debit']} → {_tr['compte_credit']} · "
+                         f"débit {pd.to_datetime(_tr['date_debit']).strftime('%d/%m/%Y')} · "
+                         f"crédit {pd.to_datetime(_tr['date_credit']).strftime('%d/%m/%Y')} · "
+                         f"confiance {_tr['confiance']} · décision : {_state}")
+                if not can(role, "validations"):
+                    st.caption("Décision réservée aux rôles user et admin.")
+                    continue
+                _c1, _c2, _c3 = st.columns(3)
+                if _c1.button("Confirmer le transfert interne", key=f"trf_ok_{_tid}"):
+                    require(role, "validations")
+                    _decisions[_tid] = "confirme"
+                    audit("Transfert interne confirmé", str(_tid))
+                    st.rerun()
+                if _c2.button("Rejeter (flux réel)", key=f"trf_no_{_tid}"):
+                    require(role, "validations")
+                    _decisions[_tid] = "rejete"
+                    audit("Transfert interne rejeté", str(_tid))
+                    st.rerun()
+                if _c3.button("Réinitialiser", key=f"trf_reset_{_tid}"):
+                    require(role, "validations")
+                    _decisions.pop(_tid, None)
+                    st.rerun()
+            st.caption("Seuls les transferts confirmés sont exclus des encaissements/décaissements "
+                       "consolidés ; réinitialiser ou rejeter les réintègre immédiatement.")
 
-    if can(role, "export"):
-        require(role, "export")
-        buffer = io.BytesIO()
-        safe_export_frame(filtered).to_excel(buffer, index=False)
-        st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")
-    else:
-        st.caption("Export réservé au rôle admin.")
+        if can(role, "export"):
+            require(role, "export")
+            buffer = io.BytesIO()
+            safe_export_frame(filtered).to_excel(buffer, index=False)
+            st.download_button("⬇️ Exporter la sélection (Excel)", buffer.getvalue(), "transactions_filtrees.xlsx")
+        else:
+            st.caption("Export réservé au rôle admin.")
 
 # --- Onglet Clients et fournisseurs : répertoires et contrôle qualité ---
 if tab_ops is not None:
@@ -1509,3 +1980,9 @@ if tab_ops is not None:
                                     "controle_couts_chantiers.csv", "export_chantier_costs")
             else:
                 st.caption("Export réservé au rôle admin.")
+
+
+# --- Onglet Admin / Paramètres (admin uniquement, invisible sinon) ---
+if tab_admin is not None:
+    with tab_admin:
+        render_admin()

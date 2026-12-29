@@ -66,6 +66,22 @@ LABELS = {
     "reste_a_encaisser": "Reste à encaisser (€)", "tresorerie_bloquee": "Trésorerie bloquée (€)",
     "pct_facture": "Facturé (%)",
     "nir": "NIR (masqué)", "iban": "IBAN (masqué)", "mediane_categorie": "Médiane catégorie (€)",
+    # Colonnes brutes encore visibles : libellés français systématiques.
+    "date_fin_essai": "Fin de période d'essai", "date_fin": "Date de fin",
+    "raison_sociale": "Raison sociale", "contact": "Contact", "email": "E-mail",
+    "telephone": "Téléphone", "ville": "Ville", "categorie": "Catégorie",
+    "delai_paiement_jours": "Délai de paiement (jours)", "email_valide": "E-mail valide",
+    "doublon_potentiel": "Doublon potentiel", "reference": "Référence",
+    "adresse": "Adresse", "responsable": "Responsable", "avenants": "Avenants (€)",
+    "marche_total": "Marché total (€)", "pct_facture": "Facturé (%)",
+    "incoherences": "Incohérences", "fournisseur": "Fournisseur",
+    "montant_commande": "Commandé (€)", "montant_livre": "Livré (€)",
+    "montant_facture": "Facturé (€)", "montant_paye": "Payé (€)",
+    "date_commande": "Date de commande", "date_livraison": "Date de livraison",
+    "date_echeance": "Échéance", "utilisateur": "Utilisateur",
+    "libelle_niveau": "Niveau d'accès", "composant": "Composant", "état": "État",
+    "détail": "Détail", "ligne_source": "Ligne source", "motif": "Motif",
+    "montant_brut": "Montant brut", "date_brute": "Date brute",
 }
 
 
@@ -75,7 +91,16 @@ def format_frame(frame):
     for col in out.columns:
         if pd.api.types.is_datetime64_any_dtype(out[col]):
             out[col] = out[col].dt.strftime("%d/%m/%Y")
-        elif pd.api.types.is_float_dtype(out[col]):
+        elif pd.api.types.is_float_dtype(out[col]) or (
+                pd.api.types.is_integer_dtype(out[col])
+                and any(k in str(col) for k in ("montant", "salaire", "total", "solde", "marche"))):
             out[col] = out[col].map(
                 lambda v: f"{v:,.2f}".replace(",", " ").replace(".", ",") if pd.notna(v) else "")
-    return out.rename(columns=LABELS)
+    out = out.rename(columns=LABELS)
+    # Libellés français uniques : suffixe si deux colonnes partagent un nom.
+    seen, columns = {}, []
+    for col in out.columns:
+        seen[col] = seen.get(col, 0) + 1
+        columns.append(col if seen[col] == 1 else f"{col} ({seen[col]})")
+    out.columns = columns
+    return out
