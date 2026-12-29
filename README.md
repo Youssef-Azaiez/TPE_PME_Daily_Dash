@@ -67,6 +67,34 @@ attestation de vigilance).
 paie, assurances, contrôles) et file des validations internes en attente
 (demandes d'achat, locations, congés).
 
+### 🧩 Alignement des imports (façon Graneet)
+Classeur unique multi-feuilles ou fichiers par zone : l'alignement
+feuilles → zones (transactions, factures clients/fournisseurs, chantiers,
+salariés, clients, fournisseurs) et colonnes → champs attendus est
+**proposé automatiquement** (alias normalisés, synonymes type Date pièce,
+Libellé, Échéance, Raison sociale), puis **vérifié et corrigé par
+l'utilisateur** dans un écran obligatoire avec aperçu et diagnostic des
+colonnes obligatoires manquantes. **Aucun import sans validation du
+mapping.** Modèles téléchargeables par zone et classeur modèle complet ;
+mapping mémorisé pour les imports suivants.
+
+### ⚙️ Admin / Paramètres
+Bouton Admin (rôle admin uniquement, invisible pour viewer/user) :
+utilisateurs et niveaux d'accès viewer/user/admin (créer, désactiver,
+changer de niveau, réinitialiser le mot de passe, dernier admin protégé),
+paramètres entreprise, seuils d'alerte, modèle de relance, mapping
+mémorisé, export/restauration de la configuration (hash uniquement),
+journal d'audit, santé système et licence en placeholder honnête
+(aucun paiement branché). Persistance de session + export JSON : sans
+base configurée, rien n'est promis comme permanent côté serveur.
+
+### 🧭 Navigation et design
+Navigation principale en pilules regroupant les 13 onglets en entrées
+simples (Accueil, Trésorerie, Prévision, Impayés, Chantiers, Équipe &
+tiers, Suivi, Admin), état actif visible, icônes et libellés français,
+responsive. Design sombre type Revolut/Sweatcoin, cartes arrondies
+dégradées, gros chiffres jamais tronqués, montants au format français.
+
 ### 🔐 Accès, rôles et historique
 Connexion sécurisée, droits par rôle (viewer : consultation ; user :
 prévision, impayés, relances, validations, import ; admin : export,
@@ -81,13 +109,15 @@ utilisateur.
   entièrement testée.
 - `app.py` — interface Streamlit et visualisations Altair.
 - `auth.py` — authentification, rôles, journal d'audit.
+- `import_mapping.py` — alignement feuilles/colonnes, diagnostic, modèles.
+- `admin.py` — utilisateurs, paramètres, santé, licence (logique pure).
 - `demo_pilotage.py` et `data/` — données de démonstration fictives.
 - `btp.py` — modules BTP réels (achats, cautions, documents,
   sous-traitants, échéances, validations) par imports CSV/XLSX validés.
 - `dashboard.py` — dirigeant, centre de notifications, filtres transversaux.
 - `backup.py` — sauvegarde et restauration locales JSON v2 avec SHA-256, chiffrement par mot de passe optionnel.
 - `security.py` — purge de session, validation d'uploads, erreurs sans fuite.
-- `tests/` — 255 tests unitaires.
+- `tests/` — suite pytest complète (voir CI).
 
 ## Lancer en local
 
